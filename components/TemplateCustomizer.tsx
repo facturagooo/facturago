@@ -6,7 +6,7 @@ import { CURRENCIES } from '../services/currencyService';
 import { 
     Save, Upload, Building, Palette, FileText, CheckCircle, X, 
     ArrowUp, ArrowDown, LayoutTemplate, Briefcase, 
-    CreditCard, MapPin, Globe, Mail, Phone, Hash, ShieldCheck, Loader2, Type, Settings2, FileBarChart, Truck, ShoppingBag, FileMinus, PencilLine, Eye, Trash2, Grid
+    CreditCard, MapPin, Globe, Mail, Phone, Hash, ShieldCheck, Loader2, Type, Settings2, FileBarChart, Truck, ShoppingBag, FileMinus, PencilLine, Eye, Trash2, Grid, FolderArchive
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 
@@ -89,6 +89,7 @@ const TemplateCustomizer: React.FC<TemplateCustomizerProps> = ({ settings, onSav
         if (mergedSettings.showTableBorders === undefined) mergedSettings.showTableBorders = true;
         if (!mergedSettings.clientPosition) mergedSettings.clientPosition = 'right';
         if (mergedSettings.defaultTva === undefined) mergedSettings.defaultTva = 20;
+        if (mergedSettings.groupDocumentsByYear === undefined) mergedSettings.groupDocumentsByYear = false;
 
         setLocalSettings(mergedSettings); 
         
@@ -131,6 +132,27 @@ const TemplateCustomizer: React.FC<TemplateCustomizerProps> = ({ settings, onSav
 
     const handleToggleAmountInWords = () => {
         setLocalSettings(prev => ({ ...prev, showAmountInWords: !prev.showAmountInWords }));
+    };
+
+    const handleToggleGroupByYear = async () => {
+        const nextValue = !localSettings.groupDocumentsByYear;
+        const updatedSettings: CompanySettings = {
+            ...(localSettings as CompanySettings),
+            groupDocumentsByYear: nextValue,
+            documentColumns: columns
+        };
+        setLocalSettings(updatedSettings);
+        setIsSaving(true);
+        try {
+            await onSave(updatedSettings);
+            setShowToast(true);
+            setTimeout(() => setShowToast(false), 3000);
+        } catch (error: any) {
+            console.error("Failed to toggle groupDocumentsByYear:", error);
+            setLocalSettings(prev => ({ ...prev, groupDocumentsByYear: !nextValue }));
+        } finally {
+            setIsSaving(false);
+        }
     };
 
     const handleLogoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -214,13 +236,17 @@ const TemplateCustomizer: React.FC<TemplateCustomizerProps> = ({ settings, onSav
         }
     };
 
-    const getPreviewNumber = (type: DocConfigType) => {
+    const currentYear = new Date().getFullYear();
+    const currentShortYear = String(currentYear).slice(-2);
+
+    const getPreviewNumber = (type: DocConfigType, overrideYear?: number, overrideStart?: number) => {
         const configKey = `${type}Numbering` as keyof CompanySettings;
         const cfg = localSettings[configKey] as NumberingConfig;
         if (!cfg) return '';
-        const year = cfg.yearFormat === 'YYYY' ? '2026' : (cfg.yearFormat === 'YY' ? '26' : '');
+        const yr = overrideYear || currentYear;
+        const year = cfg.yearFormat === 'YYYY' ? String(yr) : (cfg.yearFormat === 'YY' ? String(yr).slice(-2) : '');
         const sep = cfg.separator;
-        const num = String(cfg.startNumber).padStart(cfg.padding, '0');
+        const num = String(overrideStart !== undefined ? overrideStart : cfg.startNumber).padStart(cfg.padding, '0');
         return year ? `${cfg.prefix}${sep}${year}${sep}${num}` : `${cfg.prefix}${sep}${num}`;
     };
 
@@ -655,6 +681,54 @@ const TemplateCustomizer: React.FC<TemplateCustomizerProps> = ({ settings, onSav
 
                     {activeTab === 'documents' && (
                         <div className="space-y-6 animate-fadeIn">
+                             {/* Annual Folders / Yearly Archiving Option */}
+                             <div className="bg-white rounded-2xl shadow-sm ring-1 ring-neutral-100 p-4 md:p-8">
+                                <div className="flex items-center gap-3 mb-5 pb-4 border-b border-neutral-100">
+                                    <div className="p-2.5 bg-amber-50 text-amber-600 rounded-xl">
+                                        <FolderArchive size={22} />
+                                    </div>
+                                    <div>
+                                        <h3 className="text-xl font-bold text-neutral-900">{t('yearlyFoldersTitle')}</h3>
+                                        <p className="text-xs sm:text-sm text-neutral-500 mt-0.5">{t('yearlyFoldersDesc')}</p>
+                                    </div>
+                                </div>
+
+                                <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 sm:p-5 rounded-xl border-2 transition-all duration-200 ${localSettings.groupDocumentsByYear ? 'bg-emerald-50/60 border-emerald-200' : 'bg-slate-50 border-slate-200'}`}>
+                                    <div className="flex items-start gap-3.5">
+                                        <div className={`p-2.5 rounded-xl shrink-0 transition-colors ${localSettings.groupDocumentsByYear ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-400 border border-slate-200'}`}>
+                                            <FolderArchive size={20} />
+                                        </div>
+                                        <div>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <span className="font-bold text-slate-900 text-sm sm:text-base">{t('yearlyArchives')}</span>
+                                                <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold ${localSettings.groupDocumentsByYear ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
+                                                    {localSettings.groupDocumentsByYear ? t('yearlyFoldersEnabledBadge') : t('yearlyFoldersDisabledBadge')}
+                                                </span>
+                                            </div>
+                                            <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                                                {language === 'ar'
+                                                    ? 'عند التفعيل، يتم تنظيم جميع الوثائق (الفواتير، عروض الأسعار، سندات التسليم، سندات الطلب، الإشعارات الدائنة) داخل ملفات لكل سنة مثل "ملف 2026" و "ملف 2027". يمكنك إيقاف هذه الميزة في أي وقت.'
+                                                    : language === 'es'
+                                                    ? 'Al activar esta opción, todos sus documentos (facturas, presupuestos, albaranes, pedidos, abonos) se organizan en carpetas por año (ej: Carpeta 2026, Carpeta 2027). Puede desactivarla en cualquier momento.'
+                                                    : language === 'en'
+                                                    ? 'When enabled, all your documents (invoices, quotes, delivery notes, purchase orders, credit notes) are organized into annual folders (e.g. Folder 2026, Folder 2027). You can turn this off anytime.'
+                                                    : 'Une fois activé, tous vos documents (Factures, Devis, Bons de livraison, Bons de commande, Avoirs) sont rangés dans des dossiers par année (ex : Dossier 2026, Dossier 2027) avec un onglet dédié « Dossiers annuels ». Désactivable à tout moment.'}
+                                            </p>
+                                        </div>
+                                    </div>
+
+                                    <button
+                                        type="button"
+                                        onClick={handleToggleGroupByYear}
+                                        disabled={isSaving}
+                                        aria-pressed={Boolean(localSettings.groupDocumentsByYear)}
+                                        className={`w-14 h-8 rounded-full flex items-center transition-colors duration-300 px-1 shrink-0 self-end sm:self-center cursor-pointer disabled:opacity-60 ${localSettings.groupDocumentsByYear ? 'bg-emerald-500 justify-end' : 'bg-neutral-300 justify-start'}`}
+                                    >
+                                        <div className="w-6 h-6 rounded-full bg-white shadow-md" />
+                                    </button>
+                                </div>
+                             </div>
+
                              {/* Pricing Mode Section */}
                              <div className="bg-white rounded-2xl shadow-sm ring-1 ring-neutral-100 p-4 md:p-8">
                                 <div className="flex items-center gap-3 mb-6 pb-4 border-b border-neutral-100">
@@ -757,8 +831,8 @@ const TemplateCustomizer: React.FC<TemplateCustomizerProps> = ({ settings, onSav
                                                         onChange={(e) => handleNumberingChange(activeDocType, 'yearFormat', e.target.value as any)}
                                                         className="block w-full rounded-lg border-neutral-200 bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 py-2.5 px-3 text-sm font-medium transition-shadow"
                                                     >
-                                                        <option value="YYYY">{language === 'es' ? '2026 (YYYY)' : '2026 (YYYY)'}</option>
-                                                        <option value="YY">{language === 'es' ? '26 (YY)' : '26 (YY)'}</option>
+                                                        <option value="YYYY">{`${currentYear} (YYYY)`}</option>
+                                                        <option value="YY">{`${currentShortYear} (YY)`}</option>
                                                         <option value="NONE">{language === 'es' ? 'Ninguno' : 'Aucun'}</option>
                                                     </select>
                                                 </div>
@@ -816,9 +890,18 @@ const TemplateCustomizer: React.FC<TemplateCustomizerProps> = ({ settings, onSav
                                                     {getPreviewNumber(activeDocType)}
                                                 </p>
                                             </div>
-                                            <div className="mt-4 flex items-center gap-2 text-emerald-300 text-xs bg-white/10 w-fit px-3 py-1.5 rounded-full backdrop-blur-sm">
-                                                <CheckCircle size={12} />
-                                                {language === 'es' ? 'Formato válido' : 'Format valide'}
+                                            <div className="mt-4 flex flex-wrap items-center gap-2">
+                                                <div className="flex items-center gap-2 text-emerald-300 text-xs bg-white/10 w-fit px-3 py-1.5 rounded-full backdrop-blur-sm">
+                                                    <CheckCircle size={12} />
+                                                    {language === 'es' ? 'Formato válido' : 'Format valide'}
+                                                </div>
+                                                <div className="flex items-center gap-2 text-emerald-100 text-xs bg-white/10 w-fit px-3 py-1.5 rounded-full backdrop-blur-sm">
+                                                    <span>
+                                                        {language === 'es'
+                                                            ? `Reinicio automático en ${currentYear + 1} : ${getPreviewNumber(activeDocType, currentYear + 1, 1)}`
+                                                            : `Réinitialisation auto en ${currentYear + 1} : ${getPreviewNumber(activeDocType, currentYear + 1, 1)}`}
+                                                    </span>
+                                                </div>
                                             </div>
                                         </div>
                                     </div>

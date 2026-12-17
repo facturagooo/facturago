@@ -5,6 +5,7 @@ import {
     Files, CheckCircle, Shield, Zap, LayoutDashboard, ArrowRight, 
     BarChart3, Users, Globe, ChevronRight, Star, TrendingUp, Menu, X, Quote
 } from 'lucide-react';
+import PWAInstallButton from './PWAInstallButton';
 
 const LandingPage: React.FC = () => {
     const navigate = useNavigate();
@@ -82,6 +83,7 @@ const LandingPage: React.FC = () => {
 
                         {/* CTA Buttons */}
                         <div className="hidden md:flex items-center gap-4">
+                            <PWAInstallButton variant="landing" />
                             <button 
                                 onClick={() => navigate('/login')} 
                                 className="text-sm font-semibold text-slate-600 hover:text-emerald-600 transition-colors"
@@ -114,6 +116,7 @@ const LandingPage: React.FC = () => {
                         <button onClick={() => scrollToSection('benefits')} className="text-left px-4 py-2 hover:bg-slate-50 rounded-lg font-medium">Avantages</button>
                         <button onClick={() => scrollToSection('testimonials')} className="text-left px-4 py-2 hover:bg-slate-50 rounded-lg font-medium">Témoignages</button>
                         <hr />
+                        <PWAInstallButton variant="landing" onAfterAction={() => setMobileMenuOpen(false)} />
                         <button onClick={() => navigate('/login')} className="w-full bg-emerald-600 text-white py-3 rounded-xl font-bold">Accéder à l'espace</button>
                     </div>
                 )}

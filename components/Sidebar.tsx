@@ -16,17 +16,20 @@ import {
     LogOut,
     UserCircle,
     CreditCard,
-    Wallet
+    Wallet,
+    FolderArchive
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import { useLanguage } from '../contexts/LanguageContext';
 import { Language } from '../i18n/translations';
+import PWAInstallButton from './PWAInstallButton';
 
 interface SidebarProps {
     onClose?: () => void;
+    showYearlyArchives?: boolean;
 }
 
-const Sidebar: React.FC<SidebarProps> = ({ onClose }) => {
+const Sidebar: React.FC<SidebarProps> = ({ onClose, showYearlyArchives = false }) => {
     const location = useLocation();
     const navigate = useNavigate();
     const { t, language, setLanguage, isRTL } = useLanguage();
@@ -51,6 +54,7 @@ const Sidebar: React.FC<SidebarProps> = ({ onClose }) => {
     const navigation = [
         { id: 'dashboard', name: t('dashboard'), href: '/dashboard', icon: LayoutDashboard },
         { id: 'statistics', name: t('statistics'), href: '/statistics', icon: BarChart3 },
+        ...(showYearlyArchives ? [{ id: 'archives', name: t('yearlyArchives'), href: '/archives', icon: FolderArchive }] : []),
         { id: 'payments', name: t('paymentTracking'), href: '/sales/payments', icon: CreditCard },
         {
             id: 'sales',
@@ -240,6 +244,7 @@ const Sidebar: React.FC<SidebarProps> = ({ onClose }) => {
                     </li>
                     
                     <li className="mt-auto space-y-2">
+                        <PWAInstallButton variant="sidebar" onAfterAction={onClose} />
                         <Link
                             to="/profile"
                             onClick={onClose}

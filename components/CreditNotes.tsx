@@ -1,6 +1,7 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import { useLocation } from 'react-router-dom';
 import Header from './Header';
 import { FileText, Download, Plus, Pencil, Printer, MoreVertical, Trash2, CheckCircle, RefreshCw, Loader2, ChevronLeft, ChevronRight, Search, MessageSquare } from 'lucide-react';
 import { CreditNote, CreditNoteStatus, Client, Product, CompanySettings } from '../types';
@@ -10,6 +11,8 @@ import { generatePDF, printDocument } from '../services/pdfService';
 import { useLanguage } from '../contexts/LanguageContext';
 import { shareDocument } from '../services/shareService';
 import DocumentPreviewModal from './DocumentPreviewModal';
+import { extractDocumentYear, groupItemsByYear } from '../utils/yearHelper';
+import { YearFolderGrid, YearFolderHeaderBar } from './YearFolderView';
 
 const statusColors: { [key in CreditNoteStatus]: string } = {
     [CreditNoteStatus.Draft]: 'bg-neutral-100 text-neutral-600',
@@ -26,7 +29,7 @@ interface CreditNotesProps {
     clients?: Client[];
     products?: Product[];
     companySettings?: CompanySettings | null;
-    generateDocumentId?: () => string;
+    generateDocumentId?: (targetYear?: number) => string;
 }
 
 const CreditNotes: React.FC<CreditNotesProps> = ({ 
@@ -41,10 +44,24 @@ const CreditNotes: React.FC<CreditNotesProps> = ({
     generateDocumentId
 }) => {
     const { t, isRTL } = useLanguage();
+    const location = useLocation();
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
     const [creditNoteToEdit, setCreditNoteToEdit] = useState<CreditNote | null>(null);
     const [downloadingId, setDownloadingId] = useState<string | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
+    const groupByYear = Boolean(companySettings?.groupDocumentsByYear);
+    const [selectedYear, setSelectedYear] = useState<number | null>(null);
+
+    useEffect(() => {
+        if (!groupByYear) setSelectedYear(null);
+    }, [groupByYear]);
+
+    useEffect(() => {
+        if (location.state && (location.state as any).year) {
+            setSelectedYear(Number((location.state as any).year));
+            window.history.replaceState({}, document.title);
+        }
+    }, [location]);
 
     // Responsive items per page
     const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
@@ -54,10 +71,23 @@ const CreditNotes: React.FC<CreditNotesProps> = ({
         return () => window.removeEventListener('resize', handleResize);
     }, []);
 
+    const yearGroups = useMemo(
+        () => groupItemsByYear(creditNotes, (n) => n.amount || 0),
+        [creditNotes]
+    );
+    const showFolderGrid = groupByYear && selectedYear === null && searchTerm.trim() === '';
+
     // Pagination State
     const [currentPage, setCurrentPage] = useState(1);
     const itemsPerPage = 10;
-    const filteredNotes = creditNotes.filter(note => {
+    const yearScopedNotes = useMemo(() => {
+        if (groupByYear && selectedYear !== null) {
+            return creditNotes.filter(n => extractDocumentYear(n) === selectedYear);
+        }
+        return creditNotes;
+    }, [creditNotes, groupByYear, selectedYear]);
+
+    const filteredNotes = yearScopedNotes.filter(note => {
         const term = searchTerm.toLowerCase();
         return (
             (note.documentId || note.id).toLowerCase().includes(term) ||
@@ -100,7 +130,7 @@ const CreditNotes: React.FC<CreditNotesProps> = ({
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [creditNotes.length, searchTerm, itemsPerPage]);
+    }, [creditNotes.length, searchTerm, itemsPerPage, selectedYear]);
 
     // Delete Modal State
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
@@ -275,7 +305,32 @@ const CreditNotes: React.FC<CreditNotesProps> = ({
                 />
             )}
 
-            <div className="overflow-hidden rounded-lg bg-white shadow-sm ring-1 ring-neutral-200">
+            {showFolderGrid ? (
+                <YearFolderGrid
+                    groups={yearGroups}
+                    onSelectYear={(yr) => setSelectedYear(yr)}
+                    itemLabelPlural={t('creditNotes').toLowerCase()}
+                    itemLabelSingular={t('creditNotes').toLowerCase()}
+                    currencyCode={companySettings?.defaultCurrencyCode || 'MAD'}
+                    searchTerm={searchTerm}
+                    onSearchChange={setSearchTerm}
+                />
+            ) : (
+                <>
+                    {groupByYear && selectedYear !== null && (
+                        <YearFolderHeaderBar
+                            selectedYear={selectedYear}
+                            availableYears={yearGroups.map(g => g.year)}
+                            onBack={() => { setSelectedYear(null); setSearchTerm(''); }}
+                            onChangeYear={(yr) => setSelectedYear(yr)}
+                            documentCount={yearScopedNotes.length}
+                            itemLabelPlural={t('creditNotes').toLowerCase()}
+                            itemLabelSingular={t('creditNotes').toLowerCase()}
+                            totalAmount={yearScopedNotes.reduce((acc, n) => acc + (n.amount || 0), 0)}
+                            currencyCode={companySettings?.defaultCurrencyCode || 'MAD'}
+                        />
+                    )}
+                    <div className="overflow-hidden rounded-lg bg-white shadow-sm ring-1 ring-neutral-200">
                 <div className="p-4 border-b border-neutral-200">
                      <div className="relative">
                         <div className="pointer-events-none absolute inset-y-0 flex items-center pl-3 rtl:right-0 rtl:pr-3">
@@ -444,6 +499,8 @@ const CreditNotes: React.FC<CreditNotesProps> = ({
                     </div>
                 )}
             </div>
+                </>
+            )}
 
             {/* Menu Dropdown via Portal */}
             {activeMenuId && activeNote && menuPosition && createPortal(

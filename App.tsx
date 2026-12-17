@@ -2,13 +2,14 @@
 import React, { useState, useEffect } from 'react';
 import { HashRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 import { Menu, X, Files } from 'lucide-react';
-import { Client, Product, Supplier, Quote, QuoteStatus, Invoice, InvoiceStatus, CompanySettings, Payment, StockMovement, DeliveryNote, PurchaseOrder, PurchaseOrderStatus, CreditNote, CreditNoteStatus, Expense, SalaryPayment, Employee, Attendance } from './types';
+import { Client, Product, Supplier, Quote, QuoteStatus, Invoice, InvoiceStatus, CompanySettings, Payment, StockMovement, DeliveryNote, PurchaseOrder, PurchaseOrderStatus, CreditNote, CreditNoteStatus, Expense, SalaryPayment, Employee, Attendance, LineItem } from './types';
 import { dbService, initDB, getCurrentUserAndCompany, resetDBCache } from './db';
 import { supabase } from './supabaseClient';
 import { Session } from '@supabase/supabase-js';
 import { AnimatePresence, motion } from 'framer-motion';
 import { LanguageProvider } from './contexts/LanguageContext';
 import { generateUUID } from './src/utils/uuid';
+import { extractDocumentYear } from './utils/yearHelper';
 
 import Sidebar from './components/Sidebar';
 import Dashboard from './components/Dashboard';
@@ -30,6 +31,9 @@ import LandingPage from './components/LandingPage';
 import Login from './components/Login';
 import ResetPassword from './components/ResetPassword';
 import UserProfile from './components/UserProfile';
+import YearlyArchives from './components/YearlyArchives';
+import PWAInstallButton from './components/PWAInstallButton';
+import OfflineIndicator from './components/OfflineIndicator';
 
 const LoadingScreen = () => (
     <div className="min-h-screen flex flex-col items-center justify-center bg-white relative overflow-hidden">
@@ -182,8 +186,14 @@ const MainContent: React.FC = () => {
         return `${prefix}${(maxCode + 1).toString().padStart(3, '0')}`;
     };
 
-    const generateDocumentId = (type: 'quote' | 'invoice' | 'purchaseOrder' | 'deliveryNote' | 'creditNote', currentItems: { id: string, documentId?: string }[], forcedRank?: number, overrideYear?: number) => {
-        const currentYear = overrideYear || new Date().getFullYear();
+    const generateDocumentId = (type: 'quote' | 'invoice' | 'purchaseOrder' | 'deliveryNote' | 'creditNote', currentItems: { id: string, documentId?: string, date?: string }[], forcedRank?: number, overrideYear?: number) => {
+        const targetYear = overrideYear || new Date().getFullYear();
+
+        // Scope existing documents strictly to targetYear so every new year (e.g. 2027)
+        // automatically restarts numbering from 1.
+        const yearItems = currentItems.filter(item => extractDocumentYear(item) === targetYear);
+        const hasPreviousYearDocs = currentItems.some(item => extractDocumentYear(item) < targetYear);
+
         const configKeys: Record<string, keyof CompanySettings> = {
             invoice: 'invoiceNumbering',
             quote: 'quoteNumbering',
@@ -192,19 +202,24 @@ const MainContent: React.FC = () => {
             creditNote: 'creditNoteNumbering'
         };
         const config = companySettings?.[configKeys[type]] as any;
+
+        // When rolling over to a new year after prior years exist, always restart at 1 automatically
+        // (even if startNumber was customized > 1 for the initial onboarding year).
+        const effectiveStart = hasPreviousYearDocs ? 1 : (config?.startNumber || 1);
+
         if (config) {
             const customPrefix = config.prefix || '';
             const sep = config.separator || '/';
             let yearStr = '';
-            if (config.yearFormat === 'YYYY') yearStr = String(currentYear);
-            else if (config.yearFormat === 'YY') yearStr = String(currentYear).slice(-2);
+            if (config.yearFormat === 'YYYY') yearStr = String(targetYear);
+            else if (config.yearFormat === 'YY') yearStr = String(targetYear).slice(-2);
             const pattern = yearStr ? `${customPrefix}${sep}${yearStr}${sep}` : `${customPrefix}${sep}`;
             
-            let nextNumber;
+            let nextNumber: number;
             if (forcedRank !== undefined) {
-                nextNumber = (config.startNumber || 1) + forcedRank - 1;
+                nextNumber = effectiveStart + forcedRank - 1;
             } else {
-                const numbers = currentItems.map(item => {
+                const numbers = yearItems.map(item => {
                     const idToCheck = item.documentId || item.id;
                     if (idToCheck && idToCheck.startsWith(pattern)) {
                         const numberPart = idToCheck.replace(pattern, '');
@@ -213,7 +228,7 @@ const MainContent: React.FC = () => {
                     return 0;
                 });
                 const maxExisting = numbers.length > 0 ? Math.max(...numbers) : 0;
-                nextNumber = Math.max(config.startNumber || 1, maxExisting + 1);
+                nextNumber = Math.max(effectiveStart, maxExisting + 1);
             }
             return `${pattern}${String(nextNumber).padStart(config.padding || 5, '0')}`;
         }
@@ -226,12 +241,12 @@ const MainContent: React.FC = () => {
             case 'creditNote': prefix = 'AV'; break;
             default: prefix = 'DOC';
         }
-        const pattern = `${prefix}/${currentYear}/`;
-        let nextNumber;
+        const pattern = `${prefix}/${targetYear}/`;
+        let nextNumber: number;
         if (forcedRank !== undefined) {
             nextNumber = forcedRank;
         } else {
-            const numbers = currentItems.map(item => {
+            const numbers = yearItems.map(item => {
                 const idToCheck = item.documentId || item.id;
                 if (idToCheck && idToCheck.startsWith(pattern)) {
                     const numberPart = idToCheck.replace(pattern, '');
@@ -239,49 +254,55 @@ const MainContent: React.FC = () => {
                 }
                 return 0;
             });
-            nextNumber = (numbers.length > 0 ? Math.max(...numbers) : 0) + 1;
-            if (nextNumber === 1 && currentItems.length > 0) {
-                nextNumber = currentItems.length + 1;
-            }
+            const maxExisting = numbers.length > 0 ? Math.max(...numbers) : 0;
+            nextNumber = maxExisting + 1;
         }
         return `${pattern}${nextNumber.toString().padStart(5, '0')}`;
     };
 
     const resequenceDocumentIds = async (type: 'invoice' | 'quote' | 'deliveryNote' | 'purchaseOrder' | 'creditNote', itemsAfterDeletion: any[]) => {
-        // 1. Filter out items that are NOT from the current year to avoid mixing sequences
-        // Actually, for simplicity we sort ALL of them by date. 
-        // If they have distinct years, the generateDocumentId (based on current date) might be problematic.
-        // But usually people only delete recent ones.
-        
-        // Sorting items by date ASC then by current documentId to maintain relative order
-        const sorted = [...itemsAfterDeletion].sort((a, b) => {
-            const dateA = new Date(a.date).getTime();
-            const dateB = new Date(b.date).getTime();
-            if (dateA !== dateB) return dateA - dateB;
-            return (a.documentId || '').localeCompare(b.documentId || '');
+        // Group documents by calendar year so each year's numbering sequence
+        // stays strictly independent and restarts at 1 every new year.
+        const itemsByYear = new Map<number, any[]>();
+        itemsAfterDeletion.forEach(item => {
+            const docYear = extractDocumentYear(item);
+            const list = itemsByYear.get(docYear) || [];
+            list.push(item);
+            itemsByYear.set(docYear, list);
         });
 
+        const sortedYears = Array.from(itemsByYear.keys()).sort((a, b) => a - b);
         const updates: any[] = [];
         const paymentUpdates: Payment[] = [];
 
-        for (let i = 0; i < sorted.length; i++) {
-            const item = sorted[i];
-            const newRank = i + 1;
-            const docYear = item.date ? new Date(item.date).getFullYear() : new Date().getFullYear();
-            const newDocId = generateDocumentId(type, [], newRank, docYear);
+        for (const docYear of sortedYears) {
+            const yearGroup = itemsByYear.get(docYear) || [];
+            // Sort items within this year by date ASC then by current documentId to maintain relative order
+            const sorted = [...yearGroup].sort((a, b) => {
+                const dateA = new Date(a.date).getTime();
+                const dateB = new Date(b.date).getTime();
+                if (dateA !== dateB) return dateA - dateB;
+                return (a.documentId || '').localeCompare(b.documentId || '');
+            });
 
-            if (item.documentId !== newDocId) {
-                const updatedItem = { ...item, documentId: newDocId };
-                updates.push(updatedItem);
-                
-                // Special case: update related payments if invoice
-                if (type === 'invoice') {
-                    const relatedPayments = payments.filter(p => p.invoiceId === item.id);
-                    relatedPayments.forEach(p => {
-                        if (p.invoiceNumber !== newDocId) {
-                            paymentUpdates.push({ ...p, invoiceNumber: newDocId });
-                        }
-                    });
+            for (let i = 0; i < sorted.length; i++) {
+                const item = sorted[i];
+                const newRank = i + 1;
+                const newDocId = generateDocumentId(type, itemsAfterDeletion, newRank, docYear);
+
+                if (item.documentId !== newDocId) {
+                    const updatedItem = { ...item, documentId: newDocId };
+                    updates.push(updatedItem);
+                    
+                    // Special case: update related payments if invoice
+                    if (type === 'invoice') {
+                        const relatedPayments = payments.filter(p => p.invoiceId === item.id);
+                        relatedPayments.forEach(p => {
+                            if (p.invoiceNumber !== newDocId) {
+                                paymentUpdates.push({ ...p, invoiceNumber: newDocId });
+                            }
+                        });
+                    }
                 }
             }
         }
@@ -559,7 +580,7 @@ const MainContent: React.FC = () => {
 
     const addQuote = async (quoteData: any) => {
         try {
-            const documentId = quoteData.documentId || generateDocumentId('quote', quotes);
+            const documentId = quoteData.documentId || generateDocumentId('quote', quotes, undefined, extractDocumentYear({ date: quoteData.date }));
             const { totalAmount, ...cleanQuoteData } = quoteData;
             const newQuote: Quote = { 
                 id: generateUUID(), 
@@ -603,11 +624,16 @@ const MainContent: React.FC = () => {
         }
     };
 
-    const addInvoice = async (invoiceData: Omit<Invoice, 'id' | 'amount' | 'amountPaid'> & { initialPayment?: any }) => {
+    const addInvoice = async (invoiceData: Omit<Invoice, 'id' | 'amount' | 'amountPaid'> & { initialPayment?: any; initialPayments?: any[] }) => {
         try {
-            const { initialPayment, ...invoiceFields } = invoiceData;
-            const documentId = invoiceFields.documentId || generateDocumentId('invoice', invoices);
-            const newInvoice: Invoice = { id: generateUUID(), documentId: documentId, amount: invoiceFields.subTotal + invoiceFields.vatAmount, amountPaid: initialPayment ? initialPayment.amount : 0, ...invoiceFields };
+            const { initialPayment, initialPayments, ...invoiceFields } = invoiceData;
+            const paymentsToRecord = (initialPayments && initialPayments.length > 0)
+                ? initialPayments.filter(p => Number(p.amount) > 0)
+                : (initialPayment && Number(initialPayment.amount) > 0 ? [initialPayment] : []);
+            const totalInitialPaid = paymentsToRecord.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+            const documentId = invoiceFields.documentId || generateDocumentId('invoice', invoices, undefined, extractDocumentYear({ date: invoiceFields.date }));
+            const newInvoice: Invoice = { id: generateUUID(), documentId: documentId, amount: invoiceFields.subTotal + invoiceFields.vatAmount, amountPaid: totalInitialPaid, ...invoiceFields };
             
             // Update stock if not draft
             if (newInvoice.status !== InvoiceStatus.Draft) {
@@ -636,10 +662,26 @@ const MainContent: React.FC = () => {
 
             await dbService.invoices.add(newInvoice);
             setInvoices(prev => [newInvoice, ...prev].sort((a, b) => (b.documentId || b.id).localeCompare(a.documentId || a.id)));
-            if (initialPayment && initialPayment.amount > 0) {
-                 const newPayment: Payment = { id: generateUUID(), invoiceId: newInvoice.id, invoiceNumber: newInvoice.documentId || newInvoice.id, clientId: newInvoice.clientId, clientName: newInvoice.clientName, date: initialPayment.date, amount: initialPayment.amount, method: initialPayment.method, notes: 'Règlement à la création' };
-                await dbService.payments.add(newPayment);
-                setPayments(prev => [newPayment, ...prev]);
+            if (paymentsToRecord.length > 0) {
+                const createdPayments: Payment[] = [];
+                for (const p of paymentsToRecord) {
+                    const newPayment: Payment = {
+                        id: generateUUID(),
+                        invoiceId: newInvoice.id,
+                        invoiceNumber: newInvoice.documentId || newInvoice.id,
+                        clientId: newInvoice.clientId,
+                        clientName: newInvoice.clientName,
+                        date: p.date || newInvoice.date,
+                        amount: Number(p.amount),
+                        method: p.method || 'Virement',
+                        reference: p.reference || p.checkNumber || undefined,
+                        bankName: p.bankName || undefined,
+                        notes: p.notes || 'Règlement à la création'
+                    };
+                    await dbService.payments.add(newPayment);
+                    createdPayments.push(newPayment);
+                }
+                setPayments(prev => [...createdPayments, ...prev]);
             }
             return newInvoice;
         } catch (e: any) {
@@ -648,11 +690,11 @@ const MainContent: React.FC = () => {
             throw e;
         }
     };
-    const updateInvoice = async (invoiceData: Invoice & { initialPayment?: any }, id: string) => {
+    const updateInvoice = async (invoiceData: Invoice & { initialPayment?: any; initialPayments?: any[] }, id: string) => {
         try {
             const existingInvoice = invoices.find(i => i.id === id);
             if (!existingInvoice) return;
-            const { initialPayment, ...invoiceFields } = invoiceData;
+            const { initialPayment, initialPayments, ...invoiceFields } = invoiceData;
             const updatedInvoice: Invoice = { ...existingInvoice, ...invoiceFields };
             updatedInvoice.id = id; 
 
@@ -708,10 +750,29 @@ const MainContent: React.FC = () => {
 
             const savedInvoice = await dbService.invoices.update(updatedInvoice);
             setInvoices(prev => prev.map(inv => inv.id === id ? savedInvoice : inv));
-            if (initialPayment && initialPayment.amount > 0) {
-                 const newPayment: Payment = { id: generateUUID(), invoiceId: id, invoiceNumber: updatedInvoice.documentId || updatedInvoice.id, clientId: updatedInvoice.clientId, clientName: updatedInvoice.clientName, date: initialPayment.date, amount: initialPayment.amount, method: initialPayment.method, notes: 'Règlement ajouté lors de la modification' };
-                await dbService.payments.add(newPayment);
-                setPayments(prev => [newPayment, ...prev]);
+            const paymentsToRecord = (initialPayments && initialPayments.length > 0)
+                ? initialPayments.filter(p => Number(p.amount) > 0)
+                : (initialPayment && Number(initialPayment.amount) > 0 ? [initialPayment] : []);
+            if (paymentsToRecord.length > 0) {
+                const createdPayments: Payment[] = [];
+                for (const p of paymentsToRecord) {
+                    const newPayment: Payment = {
+                        id: generateUUID(),
+                        invoiceId: id,
+                        invoiceNumber: updatedInvoice.documentId || updatedInvoice.id,
+                        clientId: updatedInvoice.clientId,
+                        clientName: updatedInvoice.clientName,
+                        date: p.date || new Date().toISOString().split('T')[0],
+                        amount: Number(p.amount),
+                        method: p.method || 'Virement',
+                        reference: p.reference || p.checkNumber || undefined,
+                        bankName: p.bankName || undefined,
+                        notes: p.notes || 'Règlement ajouté lors de la modification'
+                    };
+                    await dbService.payments.add(newPayment);
+                    createdPayments.push(newPayment);
+                }
+                setPayments(prev => [...createdPayments, ...prev]);
             }
         } catch (e: any) {
             console.error("Error updating invoice", e);
@@ -770,31 +831,99 @@ const MainContent: React.FC = () => {
         }
     };
 
-    const addPayment = async (paymentData: Omit<Payment, 'id'>) => {
+    const addPayment = async (paymentData: Omit<Payment, 'id'> | Omit<Payment, 'id'>[]) => {
         try {
-            const newPayment = { id: generateUUID(), ...paymentData };
-            await dbService.payments.add(newPayment);
-            setPayments(prev => [newPayment, ...prev]);
+            const rawList = Array.isArray(paymentData) ? paymentData : [paymentData];
+            const paymentsList = rawList.filter(p => Number(p.amount) > 0);
+            if (paymentsList.length === 0) return;
+
+            const createdPayments: Payment[] = [];
+            for (const p of paymentsList) {
+                const newPayment: Payment = { id: generateUUID(), ...p, amount: Number(p.amount) };
+                await dbService.payments.add(newPayment);
+                createdPayments.push(newPayment);
+            }
+            setPayments(prev => [...createdPayments, ...prev]);
+
+            const firstPayment = createdPayments[0];
+            const totalAddedAmount = createdPayments.reduce((sum, p) => sum + p.amount, 0);
+            const lastPaymentDate = createdPayments[createdPayments.length - 1].date;
+
+            const buildMergedPaymentMeta = (doc: { paymentMethod?: string; checkNumber?: string; bankName?: string; paymentDetails?: any[]; lineItems?: any[] }) => {
+                const existingDetails = doc.paymentDetails || doc.lineItems?.[0]?.paymentDetails || [];
+                const baseDetails = existingDetails.length > 0
+                    ? [...existingDetails]
+                    : ((doc.paymentMethod === 'Chèque' || doc.paymentMethod === 'Effet') && (doc.checkNumber || doc.bankName)
+                        ? [{ method: doc.paymentMethod, number: doc.checkNumber, bankName: doc.bankName }]
+                        : []);
+
+                const incomingDetails = createdPayments.map(p => ({
+                    id: p.id,
+                    method: p.method,
+                    number: p.reference || undefined,
+                    bankName: p.bankName || undefined,
+                    amount: p.amount,
+                    dueDate: p.date || undefined
+                }));
+
+                const mergedDetails = [...baseDetails, ...incomingDetails];
+                const uniqueMethods = Array.from(new Set(mergedDetails.map(d => d.method).filter(Boolean)));
+                const summaryMethod = uniqueMethods.length === 1 ? uniqueMethods[0] : (uniqueMethods.length > 1 ? uniqueMethods.join(' / ') : firstPayment.method);
+                const summaryNumbers = mergedDetails.map(d => d.number).filter(Boolean).join(', ') || undefined;
+                const summaryBanks = Array.from(new Set(mergedDetails.map(d => d.bankName).filter(Boolean))).join(', ') || undefined;
+
+                const updatedLineItems = doc.lineItems && doc.lineItems.length > 0
+                    ? [
+                        {
+                            ...doc.lineItems[0],
+                            paymentMethod: summaryMethod,
+                            checkNumber: summaryNumbers,
+                            bankName: summaryBanks,
+                            paymentDetails: mergedDetails
+                        },
+                        ...doc.lineItems.slice(1)
+                    ]
+                    : doc.lineItems;
+
+                return {
+                    paymentMethod: summaryMethod,
+                    checkNumber: summaryNumbers,
+                    bankName: summaryBanks,
+                    paymentDetails: mergedDetails,
+                    lineItems: updatedLineItems
+                };
+            };
 
             // Check if payment is for an Invoice
-            const invoice = invoices.find(inv => inv.id === paymentData.invoiceId || inv.documentId === paymentData.invoiceId);
+            const invoice = invoices.find(inv => inv.id === firstPayment.invoiceId || inv.documentId === firstPayment.invoiceId);
             if (invoice) {
-                const newAmountPaid = (invoice.amountPaid || 0) + paymentData.amount;
+                const newAmountPaid = (invoice.amountPaid || 0) + totalAddedAmount;
                 let newStatus = invoice.status;
                 if (newAmountPaid >= invoice.amount - 0.1) {
                     newStatus = InvoiceStatus.Paid;
                 } else if (newAmountPaid > 0) {
                     newStatus = InvoiceStatus.Partial;
                 }
-                const updatedInvoice = { ...invoice, amountPaid: newAmountPaid, status: newStatus, paymentDate: newStatus === InvoiceStatus.Paid ? paymentData.date : (invoice.paymentDate || paymentData.date) };
+                const mergedMeta = buildMergedPaymentMeta(invoice);
+                const updatedInvoice: Invoice = {
+                    ...invoice,
+                    amountPaid: newAmountPaid,
+                    status: newStatus,
+                    paymentDate: newStatus === InvoiceStatus.Paid ? lastPaymentDate : (invoice.paymentDate || lastPaymentDate),
+                    paymentMethod: mergedMeta.paymentMethod,
+                    checkNumber: mergedMeta.checkNumber,
+                    bankName: mergedMeta.bankName,
+                    paymentDetails: mergedMeta.paymentDetails,
+                    lineItems: mergedMeta.lineItems || invoice.lineItems
+                };
                 await dbService.invoices.update(updatedInvoice);
                 setInvoices(prev => prev.map(inv => inv.id === invoice.id ? updatedInvoice : inv));
             }
 
             // Check if payment is for a Delivery Note
-            const note = deliveryNotes.find(dn => dn.id === paymentData.invoiceId || dn.documentId === paymentData.invoiceId);
+            const note = deliveryNotes.find(dn => dn.id === firstPayment.invoiceId || dn.documentId === firstPayment.invoiceId);
             if (note) {
-                const newPaymentAmount = (note.paymentAmount || 0) + paymentData.amount;
+                const newPaymentAmount = (note.paymentAmount || 0) + totalAddedAmount;
                 const total = note.totalAmount || 0;
                 let newStatus = note.status;
                 if (newPaymentAmount >= total - 0.1 && total > 0) {
@@ -802,14 +931,17 @@ const MainContent: React.FC = () => {
                 } else if (newPaymentAmount > 0) {
                     newStatus = 'Partiellement payé';
                 }
-                const updatedNote = { 
+                const mergedMeta = buildMergedPaymentMeta(note);
+                const updatedNote: DeliveryNote = { 
                     ...note, 
                     paymentAmount: newPaymentAmount, 
                     status: newStatus, 
-                    paymentDate: paymentData.date,
-                    paymentMethod: paymentData.method,
-                    checkNumber: paymentData.reference,
-                    bankName: paymentData.bankName
+                    paymentDate: lastPaymentDate,
+                    paymentMethod: mergedMeta.paymentMethod,
+                    checkNumber: mergedMeta.checkNumber,
+                    bankName: mergedMeta.bankName,
+                    paymentDetails: mergedMeta.paymentDetails,
+                    lineItems: mergedMeta.lineItems || note.lineItems
                 };
                 await dbService.deliveryNotes.update(updatedNote);
                 setDeliveryNotes(prev => prev.map(dn => dn.id === note.id ? updatedNote : dn));
@@ -876,8 +1008,9 @@ const MainContent: React.FC = () => {
         const quote = quotes.find(q => q.id === quoteId);
         if (!quote) return;
         try {
-            const documentId = generateDocumentId('invoice', invoices);
-            const newInvoiceData: Invoice = { id: generateUUID(), documentId: documentId, quoteId: quote.id, clientId: quote.clientId, clientName: quote.clientName, date: new Date().toISOString().split('T')[0], dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], status: InvoiceStatus.Pending, subject: quote.subject, reference: quote.reference, purchaseOrderNumber: quote.purchaseOrderNumber, lineItems: quote.lineItems, subTotal: quote.subTotal, vatAmount: quote.vatAmount, amount: quote.amount, amountPaid: 0 };
+            const invoiceDate = new Date().toISOString().split('T')[0];
+            const documentId = generateDocumentId('invoice', invoices, undefined, extractDocumentYear({ date: invoiceDate }));
+            const newInvoiceData: Invoice = { id: generateUUID(), documentId: documentId, quoteId: quote.id, clientId: quote.clientId, clientName: quote.clientName, date: invoiceDate, dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], status: InvoiceStatus.Pending, subject: quote.subject, reference: quote.reference, purchaseOrderNumber: quote.purchaseOrderNumber, lineItems: quote.lineItems, subTotal: quote.subTotal, vatAmount: quote.vatAmount, amount: quote.amount, amountPaid: 0 };
             
             // Deduct stock if not draft
             if (newInvoiceData.status !== InvoiceStatus.Draft) {
@@ -914,7 +1047,7 @@ const MainContent: React.FC = () => {
 
     const addCreditNote = async (creditNoteData: Omit<CreditNote, 'id'>) => {
         try {
-            const documentId = creditNoteData.documentId || generateDocumentId('creditNote', creditNotes);
+            const documentId = creditNoteData.documentId || generateDocumentId('creditNote', creditNotes, undefined, extractDocumentYear({ date: creditNoteData.date }));
             const newCreditNote: CreditNote = { id: generateUUID(), documentId: documentId, ...creditNoteData };
             await dbService.creditNotes.add(newCreditNote);
             setCreditNotes(prev => [newCreditNote, ...prev].sort((a, b) => (b.documentId || b.id).localeCompare(a.documentId || a.id)));
@@ -955,8 +1088,9 @@ const MainContent: React.FC = () => {
         const invoice = invoices.find(inv => inv.id === invoiceId);
         if (!invoice) return;
         try {
-            const documentId = generateDocumentId('creditNote', creditNotes);
-            const newCreditNote: CreditNote = { id: generateUUID(), documentId: documentId, invoiceId: invoice.documentId || invoice.id, clientId: invoice.clientId, clientName: invoice.clientName, date: new Date().toISOString().split('T')[0], status: CreditNoteStatus.Draft, subject: `Avoir sur facture ${invoice.documentId || invoice.id}`, reference: invoice.reference, lineItems: invoice.lineItems, subTotal: invoice.subTotal, vatAmount: invoice.vatAmount, amount: invoice.amount };
+            const creditNoteDate = new Date().toISOString().split('T')[0];
+            const documentId = generateDocumentId('creditNote', creditNotes, undefined, extractDocumentYear({ date: creditNoteDate }));
+            const newCreditNote: CreditNote = { id: generateUUID(), documentId: documentId, invoiceId: invoice.documentId || invoice.id, clientId: invoice.clientId, clientName: invoice.clientName, date: creditNoteDate, status: CreditNoteStatus.Draft, subject: `Avoir sur facture ${invoice.documentId || invoice.id}`, reference: invoice.reference, lineItems: invoice.lineItems, subTotal: invoice.subTotal, vatAmount: invoice.vatAmount, amount: invoice.amount };
             await dbService.creditNotes.add(newCreditNote);
             setCreditNotes(prev => [newCreditNote, ...prev].sort((a, b) => (b.documentId || b.id).localeCompare(a.documentId || a.id)));
             navigate('/sales/credit-notes');
@@ -967,7 +1101,7 @@ const MainContent: React.FC = () => {
 
     const createDeliveryNote = async (noteData: Omit<DeliveryNote, 'id'>) => {
         try {
-            const documentId = noteData.documentId || generateDocumentId('deliveryNote', deliveryNotes);
+            const documentId = noteData.documentId || generateDocumentId('deliveryNote', deliveryNotes, undefined, extractDocumentYear({ date: noteData.date }));
             const total = noteData.totalAmount || 0;
             const paid = noteData.paymentAmount || 0;
             let noteStatus = noteData.status || 'Livré';
@@ -1186,7 +1320,8 @@ const MainContent: React.FC = () => {
         const note = deliveryNotes.find(n => n.id === deliveryNoteId);
         if (!note) return;
         try {
-            const documentId = generateDocumentId('invoice', invoices);
+            const invoiceDate = new Date().toISOString().split('T')[0];
+            const documentId = generateDocumentId('invoice', invoices, undefined, extractDocumentYear({ date: invoiceDate }));
             
             // Calculate subTotal, VAT amount, and Total TTC from lineItems and their selected VAT rates
             const calcMode = note.lineItems?.[0]?.calculationMode || 'standard';
@@ -1234,7 +1369,7 @@ const MainContent: React.FC = () => {
                 documentId: documentId, 
                 clientId: note.clientId, 
                 clientName: note.clientName, 
-                date: new Date().toISOString().split('T')[0], 
+                date: invoiceDate, 
                 dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], 
                 status: invoiceStatus, 
                 subject: note.subject ? note.subject : `Facture depuis BL ${note.documentId || note.id}`, 
@@ -1339,7 +1474,7 @@ const MainContent: React.FC = () => {
 
     const addPurchaseOrder = async (orderData: Omit<PurchaseOrder, 'id'>) => {
         try {
-            const documentId = orderData.documentId || generateDocumentId('purchaseOrder', purchaseOrders);
+            const documentId = orderData.documentId || generateDocumentId('purchaseOrder', purchaseOrders, undefined, extractDocumentYear({ date: orderData.date }));
             const newOrder: PurchaseOrder = { id: generateUUID(), documentId: documentId, ...orderData };
             await dbService.purchaseOrders.add(newOrder);
             setPurchaseOrders(prev => [newOrder, ...prev].sort((a, b) => (b.documentId || b.id).localeCompare(a.documentId || a.id)));
@@ -1462,7 +1597,7 @@ const MainContent: React.FC = () => {
                 </div>
             </div>
             <div className="flex flex-1 overflow-hidden">
-                <div className="hidden md:flex md:w-64 md:flex-col md:shrink-0 transition-all duration-300 shadow-xl z-20"><Sidebar /></div>
+                <div className="hidden md:flex md:w-64 md:flex-col md:shrink-0 transition-all duration-300 shadow-xl z-20"><Sidebar showYearlyArchives={Boolean(companySettings?.groupDocumentsByYear)} /></div>
                 {isSidebarOpen && (
                     <div className="fixed inset-0 z-50 flex md:hidden">
                         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm transition-opacity duration-300 ease-in-out" onClick={() => setSidebarOpen(false)}></div>
@@ -1472,7 +1607,7 @@ const MainContent: React.FC = () => {
                                     <X className="h-6 w-6" />
                                 </button>
                             </div>
-                            <Sidebar onClose={() => setSidebarOpen(false)} />
+                            <Sidebar onClose={() => setSidebarOpen(false)} showYearlyArchives={Boolean(companySettings?.groupDocumentsByYear)} />
                         </div>
                     </div>
                 )}
@@ -1485,21 +1620,25 @@ const MainContent: React.FC = () => {
                                 </div>
                                 <h1 className="text-lg font-bold text-emerald-700 tracking-tight">Facturago</h1>
                             </div>
-                            <button type="button" className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-neutral-600 hover:bg-neutral-100 focus:outline-none" onClick={() => setSidebarOpen(true)}>
-                                <Menu className="h-6 w-6" />
-                            </button>
+                            <div className="flex items-center gap-2">
+                                <PWAInstallButton variant="header" />
+                                <button type="button" className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-neutral-600 hover:bg-neutral-100 focus:outline-none" onClick={() => setSidebarOpen(true)}>
+                                    <Menu className="h-6 w-6" />
+                                </button>
+                            </div>
                         </div>
                         <main className="p-4 sm:p-6 lg:p-8 w-full">
                         <Routes>
                             <Route path="/" element={<Navigate to="/dashboard" replace />} />
                             <Route path="/dashboard" element={<Dashboard invoices={invoices} deliveryNotes={deliveryNotes} clients={clients} products={products} companySettings={companySettings} creditNotes={creditNotes} expenses={expenses} stockMovements={stockMovements} />} />
                             <Route path="/statistics" element={<Statistics invoices={invoices} deliveryNotes={deliveryNotes} payments={payments} purchaseOrders={purchaseOrders} products={products} creditNotes={creditNotes} expenses={expenses} salaryPayments={salaryPayments} stockMovements={stockMovements} companySettings={companySettings} />} />
-                            <Route path="/sales/quotes" element={<Quotes quotes={quotes} onUpdateQuoteStatus={updateQuoteStatus} onCreateInvoice={createInvoiceFromQuote} onAddQuote={addQuote} onUpdateQuote={updateQuote} onDeleteQuote={deleteQuote} clients={clients} products={products} companySettings={companySettings} generateDocumentId={() => generateDocumentId('quote', quotes)} />} />
-                            <Route path="/sales/invoices" element={<InvoicesComponent invoices={invoices} onUpdateInvoiceStatus={updateInvoiceStatus} onAddPayment={addPayment} onCreateInvoice={addInvoice} onUpdateInvoice={updateInvoice} onDeleteInvoice={deleteInvoice} onCreateCreditNote={createCreditNoteFromInvoice} clients={clients} products={products} companySettings={companySettings} generateDocumentId={() => generateDocumentId('invoice', invoices)} />} />
-                            <Route path="/sales/credit-notes" element={<CreditNotesComponent creditNotes={creditNotes} onUpdateCreditNoteStatus={updateCreditNoteStatus} onCreateCreditNote={addCreditNote} onUpdateCreditNote={updateCreditNote} onDeleteCreditNote={deleteCreditNote} clients={clients} products={products} companySettings={companySettings} generateDocumentId={() => generateDocumentId('creditNote', creditNotes)} />} />
+                            <Route path="/archives" element={<YearlyArchives invoices={invoices} quotes={quotes} deliveryNotes={deliveryNotes} purchaseOrders={purchaseOrders} creditNotes={creditNotes} expenses={expenses} clients={clients} suppliers={suppliers} companySettings={companySettings} />} />
+                            <Route path="/sales/quotes" element={<Quotes quotes={quotes} onUpdateQuoteStatus={updateQuoteStatus} onCreateInvoice={createInvoiceFromQuote} onAddQuote={addQuote} onUpdateQuote={updateQuote} onDeleteQuote={deleteQuote} clients={clients} products={products} companySettings={companySettings} generateDocumentId={(year?: number) => generateDocumentId('quote', quotes, undefined, year)} />} />
+                            <Route path="/sales/invoices" element={<InvoicesComponent invoices={invoices} onUpdateInvoiceStatus={updateInvoiceStatus} onAddPayment={addPayment} onCreateInvoice={addInvoice} onUpdateInvoice={updateInvoice} onDeleteInvoice={deleteInvoice} onCreateCreditNote={createCreditNoteFromInvoice} clients={clients} products={products} companySettings={companySettings} generateDocumentId={(year?: number) => generateDocumentId('invoice', invoices, undefined, year)} />} />
+                            <Route path="/sales/credit-notes" element={<CreditNotesComponent creditNotes={creditNotes} onUpdateCreditNoteStatus={updateCreditNoteStatus} onCreateCreditNote={addCreditNote} onUpdateCreditNote={updateCreditNote} onDeleteCreditNote={deleteCreditNote} clients={clients} products={products} companySettings={companySettings} generateDocumentId={(year?: number) => generateDocumentId('creditNote', creditNotes, undefined, year)} />} />
                             <Route path="/sales/payments" element={<PaymentTracking invoices={invoices} deliveryNotes={deliveryNotes} payments={payments} onAddPayment={addPayment} clients={clients} companySettings={companySettings} />} />
-                            <Route path="/sales/delivery" element={<DeliveryNotesComponent deliveryNotes={deliveryNotes} invoices={invoices} onAddPayment={addPayment} onCreateDeliveryNote={createDeliveryNote} onUpdateDeliveryNote={updateDeliveryNote} onDeleteDeliveryNote={deleteDeliveryNote} onCreateInvoice={createInvoiceFromDeliveryNote} clients={clients} products={products} companySettings={companySettings} generateDocumentId={() => generateDocumentId('deliveryNote', deliveryNotes)} />} />
-                            <Route path="/purchases/orders" element={<PurchaseOrders orders={purchaseOrders} suppliers={suppliers} products={products} onAddOrder={addPurchaseOrder} onUpdateOrder={updatePurchaseOrder} onUpdateStatus={updatePurchaseOrderStatus} onDeleteOrder={deletePurchaseOrder} onConvertToInvoice={(order) => navigate('/sales/invoices', { state: { prefilledOrder: order } })} companySettings={companySettings} generateDocumentId={() => generateDocumentId('purchaseOrder', purchaseOrders)} />} />
+                            <Route path="/sales/delivery" element={<DeliveryNotesComponent deliveryNotes={deliveryNotes} invoices={invoices} onAddPayment={addPayment} onCreateDeliveryNote={createDeliveryNote} onUpdateDeliveryNote={updateDeliveryNote} onDeleteDeliveryNote={deleteDeliveryNote} onCreateInvoice={createInvoiceFromDeliveryNote} clients={clients} products={products} companySettings={companySettings} generateDocumentId={(year?: number) => generateDocumentId('deliveryNote', deliveryNotes, undefined, year)} />} />
+                            <Route path="/purchases/orders" element={<PurchaseOrders orders={purchaseOrders} suppliers={suppliers} products={products} onAddOrder={addPurchaseOrder} onUpdateOrder={updatePurchaseOrder} onUpdateStatus={updatePurchaseOrderStatus} onDeleteOrder={deletePurchaseOrder} onConvertToInvoice={(order) => navigate('/sales/invoices', { state: { prefilledOrder: order } })} companySettings={companySettings} generateDocumentId={(year?: number) => generateDocumentId('purchaseOrder', purchaseOrders, undefined, year)} />} />
                             <Route path="/stock" element={<StockManagement products={products} movements={stockMovements} onAddMovement={addStockMovement} />} />
                             <Route path="/expenses" element={<Expenses expenses={expenses} onAddExpense={addExpense} onUpdateExpense={updateExpense} onDeleteExpense={deleteExpense} companySettings={companySettings} />} />
                             <Route path="/personnel" element={<PersonnelManagement companySettings={companySettings} onAddExpense={addExpense} initialEmployees={employees} initialAttendances={attendances} initialPayments={salaryPayments} />} />
@@ -1664,6 +1803,7 @@ const App: React.FC = () => {
                     </Routes>
                 </AnimatePresence>
             </HashRouter>
+            <OfflineIndicator />
         </LanguageProvider>
     );
 };

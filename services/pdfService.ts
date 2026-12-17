@@ -9,6 +9,7 @@ import {
   LineItem,
   DocumentColumn,
   CreditNote,
+  PaymentDetailItem,
 } from "../types";
 import { translations } from "../i18n/translations";
 import html2pdf from "html2pdf.js";
@@ -30,6 +31,7 @@ export interface DocumentData {
   paymentMethod?: string;
   checkNumber?: string;
   bankName?: string;
+  paymentDetails?: PaymentDetailItem[];
   reference?: string;
   purchaseOrderNumber?: string;
   dueDate?: string;
@@ -625,6 +627,66 @@ export const generateDocumentHTML = (
   const docPaymentMethod = doc.paymentMethod || doc.lineItems[0]?.paymentMethod || "";
   const docCheckNumber = doc.checkNumber || doc.lineItems[0]?.checkNumber || "";
   const docBankName = doc.bankName || doc.lineItems[0]?.bankName || "";
+  const docPaymentDetails: any[] = doc.paymentDetails || doc.lineItems[0]?.paymentDetails || [];
+
+  const escapePaymentText = (val: string) =>
+    String(val || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+
+  const buildPaymentMethodHtml = (label: string) => {
+    if (!docPaymentMethod && docPaymentDetails.length === 0) return "";
+    const dateLocale = lang === "es" ? "es-ES" : lang === "en" ? "en-US" : "fr-FR";
+    const currencyCode = settings.defaultCurrencyCode || "MAD";
+
+    if (docPaymentDetails.length > 1) {
+      const itemsHtml = docPaymentDetails
+        .map((detail) => {
+          const parts: string[] = [];
+          if (detail.number) parts.push(`N° ${escapePaymentText(detail.number)}`);
+          if (detail.bankName) parts.push(escapePaymentText(detail.bankName));
+          if (detail.amount && Number(detail.amount) > 0) {
+            parts.push(
+              Number(detail.amount).toLocaleString(dateLocale, {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              }) + " " + currencyCode,
+            );
+          }
+          if (detail.dueDate) {
+            parts.push(`Éch. ${new Date(detail.dueDate).toLocaleDateString(dateLocale)}`);
+          }
+          const detailSuffix = parts.length > 0 ? ` (${parts.join(" - ")})` : "";
+          return `<div style="margin-left: 12px; font-size: 12px; line-height: 1.45;">• <span style="font-weight: 600;">${escapePaymentText(detail.method || docPaymentMethod)}</span>${detailSuffix}</div>`;
+        })
+        .join("");
+
+      return `<div style="font-size: 13px;"><span style="font-weight: 600;">${label} :</span><div style="margin-top: 2px;">${itemsHtml}</div></div>`;
+    }
+
+    if (docPaymentDetails.length === 1) {
+      const d = docPaymentDetails[0];
+      const parts: string[] = [];
+      if (d.number) parts.push(`N° ${escapePaymentText(d.number)}`);
+      if (d.bankName) parts.push(escapePaymentText(d.bankName));
+      if (d.amount && Number(d.amount) > 0) {
+        parts.push(
+          Number(d.amount).toLocaleString(dateLocale, {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          }) + " " + currencyCode,
+        );
+      }
+      if (d.dueDate) {
+        parts.push(`Éch. ${new Date(d.dueDate).toLocaleDateString(dateLocale)}`);
+      }
+      const suffix = parts.length > 0 ? ` (${parts.join(" - ")})` : "";
+      return `<div style="font-size: 13px;"><span style="font-weight: 600;">${label} :</span> <span style="font-weight: normal;">${escapePaymentText(d.method || docPaymentMethod)}${suffix}</span></div>`;
+    }
+
+    return `<div style="font-size: 13px;"><span style="font-weight: 600;">${label} :</span> <span style="font-weight: normal;">${escapePaymentText(docPaymentMethod)} ${(docPaymentMethod === "Chèque" || docPaymentMethod === "Effet") && docCheckNumber ? `(N° ${escapePaymentText(docCheckNumber)}${docBankName ? ` - ${escapePaymentText(docBankName)}` : ""})` : ""}</span></div>`;
+  };
 
   const logoHtml = settings.logo
     ? `<img src="${settings.logo}" style="max-height: 120px; max-width: ${settings.logoWidth || 200}px; object-fit: contain;" />`
@@ -1250,7 +1312,7 @@ export const generateDocumentHTML = (
                 <div style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 15px;">
                     ${doc.reference ? `<div style="font-size: 13px;"><span style="font-weight: 600;">${dict.reference || "Référence"} :</span> <span style="font-weight: 500;">${doc.reference}</span></div>` : ""}
                     ${docSubject ? `<div style="font-size: 13px;"><span style="font-weight: 600;">Objet :</span> <span style="font-weight: normal;">${docSubject}</span></div>` : ""}
-                    ${docPaymentMethod ? `<div style="font-size: 13px;"><span style="font-weight: 600;">Mode de paiement :</span> <span style="font-weight: normal;">${docPaymentMethod} ${docPaymentMethod === 'Chèque' && docCheckNumber ? `(N° ${docCheckNumber}${docBankName ? ` - ${docBankName}` : ''})` : ''}</span></div>` : ""}
+                    ${buildPaymentMethodHtml(dict.paymentMethod || "Mode de paiement")}
                 </div>
             </div>
             <table style="width: 100%; border-collapse: separate; border-spacing: 0; margin-bottom: 20px;">
@@ -1392,7 +1454,7 @@ export const generateDocumentHTML = (
                     <div style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 15px;">
                         ${doc.reference ? `<div style="font-size: 13px;"><span style="font-weight: 600;">${dict.reference || "Référence"} :</span> <span style="font-weight: 500;">${doc.reference}</span></div>` : ""}
                         ${docSubject ? `<div style="font-size: 13px;"><span style="font-weight: 600;">${dict.pdfSubject || "Objet"} :</span> <span style="font-weight: normal;">${docSubject}</span></div>` : ""}
-                        ${docPaymentMethod ? `<div style="font-size: 13px;"><span style="font-weight: 600;">${dict.paymentMethod || "Mode de paiement"} :</span> <span style="font-weight: normal;">${docPaymentMethod} ${docPaymentMethod === 'Chèque' && docCheckNumber ? `(N° ${docCheckNumber}${docBankName ? ` - ${docBankName}` : ''})` : ''}</span></div>` : ""}
+                        ${buildPaymentMethodHtml(dict.paymentMethod || "Mode de paiement")}
                     </div>
                 </div>
 

@@ -5,6 +5,7 @@ import { Client, Product, Quote, LineItem, QuoteStatus, CompanySettings } from '
 import { useLanguage } from '../contexts/LanguageContext';
 import { parseDecimalInput, formatDecimalForInput } from '../services/currencyService';
 import SearchableProductSelect from './SearchableProductSelect';
+import { extractDocumentYear } from '../utils/yearHelper';
 
 interface CreateQuoteModalProps {
     isOpen: boolean;
@@ -14,7 +15,7 @@ interface CreateQuoteModalProps {
     products: Product[];
     quoteToEdit?: Quote | null;
     companySettings?: CompanySettings | null;
-    generateDocumentId?: () => string;
+    generateDocumentId?: (targetYear?: number) => string;
 }
 
 const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({ isOpen, onClose, onSave, clients, products, quoteToEdit, companySettings, generateDocumentId }) => {
@@ -27,6 +28,7 @@ const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({ isOpen, onClose, on
 
     const [clientId, setClientId] = useState('');
     const [documentId, setDocumentId] = useState('');
+    const [isDocIdManuallyEdited, setIsDocIdManuallyEdited] = useState(false);
     const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
     const [expiryDate, setExpiryDate] = useState('');
     const [subject, setSubject] = useState('');
@@ -76,6 +78,7 @@ const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({ isOpen, onClose, on
             if (quoteToEdit) {
                 setClientId(quoteToEdit.clientId);
                 setDocumentId(quoteToEdit.documentId || '');
+                setIsDocIdManuallyEdited(true);
                 setDate(quoteToEdit.date);
                 const initialExpiryDate = quoteToEdit.expiryDate || quoteToEdit.lineItems[0]?.expiryDate || '';
                 setExpiryDate(initialExpiryDate || new Date(new Date(quoteToEdit.date).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]);
@@ -114,9 +117,11 @@ const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({ isOpen, onClose, on
                 setDiscountType(quoteToEdit.discountType || 'percentage');
                 setDiscountValue(quoteToEdit.discountValue ? formatDecimalForInput(quoteToEdit.discountValue, language) : '');
             } else {
+                const todayStr = new Date().toISOString().split('T')[0];
                 setClientId('');
-                setDocumentId(generateDocumentId ? generateDocumentId() : '');
-                setDate(new Date().toISOString().split('T')[0]);
+                setIsDocIdManuallyEdited(false);
+                setDocumentId(generateDocumentId ? generateDocumentId(extractDocumentYear({ date: todayStr })) : '');
+                setDate(todayStr);
                 setExpiryDate('');
                 setShowExpiryDateField(false);
                 setSubject('');
@@ -304,8 +309,8 @@ const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({ isOpen, onClose, on
                 purchaseOrderNumber: showPurchaseOrderField ? purchaseOrderNumber : undefined,
                 notes,
                 paymentMethod: showPaymentMethodField ? paymentMethod : undefined,
-                checkNumber: (showPaymentMethodField && paymentMethod === 'Chèque') ? checkNumber : undefined,
-                bankName: (showPaymentMethodField && paymentMethod === 'Chèque') ? bankName : undefined
+                checkNumber: (showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet')) ? checkNumber : undefined,
+                bankName: (showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet')) ? bankName : undefined
             };
         }
 
@@ -315,8 +320,8 @@ const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({ isOpen, onClose, on
             expiryDate: showExpiryDateField ? expiryDate : undefined, 
             subject: showSubjectField ? subject : undefined, 
             paymentMethod: showPaymentMethodField ? paymentMethod : undefined,
-            checkNumber: (showPaymentMethodField && paymentMethod === 'Chèque') ? checkNumber : undefined,
-            bankName: (showPaymentMethodField && paymentMethod === 'Chèque') ? bankName : undefined,
+            checkNumber: (showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet')) ? checkNumber : undefined,
+            bankName: (showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet')) ? bankName : undefined,
             purchaseOrderNumber: showPurchaseOrderField ? purchaseOrderNumber : undefined,
             reference: showReferenceField ? reference : undefined,
             notes,
@@ -359,7 +364,7 @@ const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({ isOpen, onClose, on
                             <input 
                                 type="text" 
                                 value={documentId} 
-                                onChange={(e) => setDocumentId(e.target.value)} 
+                                onChange={(e) => { setDocumentId(e.target.value); setIsDocIdManuallyEdited(true); }} 
                                 required
                                 placeholder="DEV-YYYY/XXXXX"
                                 className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12 font-mono"
@@ -374,7 +379,22 @@ const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({ isOpen, onClose, on
                         </div>
                         <div className="space-y-1">
                             <label className="block text-sm font-bold text-slate-700 ml-1">{t('date')} *</label>
-                            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12"/>
+                            <input
+                                type="date"
+                                value={date}
+                                onChange={(e) => {
+                                    const newDate = e.target.value;
+                                    const prevYear = extractDocumentYear({ date });
+                                    setDate(newDate);
+                                    if (!quoteToEdit && !isDocIdManuallyEdited && generateDocumentId && newDate) {
+                                        const newYear = extractDocumentYear({ date: newDate });
+                                        if (newYear !== prevYear) {
+                                            setDocumentId(generateDocumentId(newYear));
+                                        }
+                                    }
+                                }}
+                                className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12"
+                            />
                         </div>
                         
                         {showExpiryDateField && (
@@ -449,6 +469,7 @@ const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({ isOpen, onClose, on
                                         <option value="">-- {t('select')} --</option>
                                         <option value="Virement">Virement</option>
                                         <option value="Chèque">Chèque</option>
+                                        <option value="Effet">Effet</option>
                                         <option value="Espèces">Espèces</option>
                                         <option value="Carte Bancaire">Carte Bancaire</option>
                                     </select>
@@ -519,10 +540,10 @@ const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({ isOpen, onClose, on
                             </div>
                         )}
 
-                        {showPaymentMethodField && paymentMethod === 'Chèque' && (
+                        {showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet') && (
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:col-span-2 p-4 bg-emerald-50/50 rounded-2xl border border-emerald-100 animate-in fade-in slide-in-from-top-2 duration-200">
                                 <div className="space-y-1">
-                                    <label className="block text-sm font-bold text-emerald-700 ml-1">Numéro de chèque</label>
+                                    <label className="block text-sm font-bold text-emerald-700 ml-1">{paymentMethod === 'Effet' ? "Numéro d'effet" : 'Numéro de chèque'}</label>
                                     <input 
                                         type="text" 
                                         value={checkNumber} 

@@ -1,6 +1,6 @@
 
 import React from 'react';
-import { CompanySettings, Quote, Invoice, Client, DeliveryNote, CreditNote, PurchaseOrder } from '../types';
+import { CompanySettings, Quote, Invoice, Client, DeliveryNote, CreditNote, PurchaseOrder, PaymentDetailItem } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
 
 interface DocumentPreviewProps {
@@ -47,6 +47,7 @@ const DocumentPreview: React.FC<DocumentPreviewProps> = ({ settings, document, c
     const docPaymentMethod = document.paymentMethod || document.lineItems[0]?.paymentMethod || "";
     const docCheckNumber = document.checkNumber || document.lineItems[0]?.checkNumber || "";
     const docBankName = document.bankName || document.lineItems[0]?.bankName || "";
+    const docPaymentDetails: PaymentDetailItem[] = (document as any).paymentDetails || document.lineItems[0]?.paymentDetails || [];
     const docDueDate = (document as any).dueDate || (document.lineItems[0] as any)?.dueDate || "";
     const docExpectedDate = (document as any).expectedDate || document.lineItems[0]?.expectedDate || "";
 
@@ -194,11 +195,52 @@ const DocumentPreview: React.FC<DocumentPreviewProps> = ({ settings, document, c
                     </div>
                 </section>
 
-                {(docReference || docSubject || docPaymentMethod) && (
+                {(docReference || docSubject || docPaymentMethod || docPaymentDetails.length > 0) && (
                     <section className="mt-6 mb-4 flex flex-col gap-2">
                         {docReference && <p className="text-sm"><span className="font-bold text-neutral-700">{t('reference')} :</span> <span className="text-neutral-900 font-medium">{docReference}</span></p>}
                         {docSubject && <p className="text-sm"><span className="font-bold text-neutral-700">{t('subject')} :</span> {docSubject}</p>}
-                        {docPaymentMethod && <p className="text-sm"><span className="font-bold text-neutral-700">{t('paymentMethod') || 'Mode de paiement'} :</span> {docPaymentMethod} {docPaymentMethod === 'Chèque' && docCheckNumber ? `(N° ${docCheckNumber}${docBankName ? ` - ${docBankName}` : ''})` : ''}</p>}
+                        {(docPaymentMethod || docPaymentDetails.length > 0) && (
+                            <div className="text-sm">
+                                <span className="font-bold text-neutral-700">{t('paymentMethod') || 'Mode de paiement'} :</span>{' '}
+                                {docPaymentDetails.length > 1 ? (
+                                    <ul className="mt-1 ml-4 list-disc space-y-0.5 text-xs text-neutral-800">
+                                        {docPaymentDetails.map((detail, idx) => {
+                                            const parts: string[] = [];
+                                            if (detail.number) parts.push(`N° ${detail.number}`);
+                                            if (detail.bankName) parts.push(detail.bankName);
+                                            if (detail.amount && detail.amount > 0) {
+                                                parts.push(detail.amount.toLocaleString(language === 'ar' ? 'ar-MA' : 'fr-FR', { style: 'currency', currency: settings.defaultCurrencyCode || 'MAD' }));
+                                            }
+                                            if (detail.dueDate) {
+                                                parts.push(`Éch. ${new Date(detail.dueDate).toLocaleDateString(language === 'ar' ? 'ar-MA' : 'fr-FR')}`);
+                                            }
+                                            return (
+                                                <li key={detail.id || idx}>
+                                                    <span className="font-semibold">{detail.method}</span>
+                                                    {parts.length > 0 ? ` (${parts.join(' - ')})` : ''}
+                                                </li>
+                                            );
+                                        })}
+                                    </ul>
+                                ) : docPaymentDetails.length === 1 ? (
+                                    (() => {
+                                        const d = docPaymentDetails[0];
+                                        const parts: string[] = [];
+                                        if (d.number) parts.push(`N° ${d.number}`);
+                                        if (d.bankName) parts.push(d.bankName);
+                                        if (d.amount && d.amount > 0) {
+                                            parts.push(d.amount.toLocaleString(language === 'ar' ? 'ar-MA' : 'fr-FR', { style: 'currency', currency: settings.defaultCurrencyCode || 'MAD' }));
+                                        }
+                                        if (d.dueDate) {
+                                            parts.push(`Éch. ${new Date(d.dueDate).toLocaleDateString(language === 'ar' ? 'ar-MA' : 'fr-FR')}`);
+                                        }
+                                        return <span>{d.method || docPaymentMethod}{parts.length > 0 ? ` (${parts.join(' - ')})` : ''}</span>;
+                                    })()
+                                ) : (
+                                    <span>{docPaymentMethod} {(docPaymentMethod === 'Chèque' || docPaymentMethod === 'Effet') && docCheckNumber ? `(N° ${docCheckNumber}${docBankName ? ` - ${docBankName}` : ''})` : ''}</span>
+                                )}
+                            </div>
+                        )}
                     </section>
                 )}
 

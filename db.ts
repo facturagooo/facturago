@@ -33,7 +33,8 @@ const LOCAL_STORAGE_KEYS = {
     SHOW_TABLE_BORDERS: 'facturago_show_table_borders',
     CLIENT_POSITION: 'facturago_client_position',
     DEFAULT_CURRENCY_CODE: 'settings_default_currency_code',
-    DEFAULT_TVA: 'settings_default_tva'
+    DEFAULT_TVA: 'settings_default_tva',
+    GROUP_DOCUMENTS_BY_YEAR: 'facturago_group_documents_by_year'
 };
 
 export const initDB = async (): Promise<any> => {
@@ -331,6 +332,7 @@ const getAll = async <T>(storeName: string): Promise<T[]> => {
                             paymentMethod: firstItem.paymentMethod || item.paymentMethod,
                             checkNumber: firstItem.checkNumber || item.checkNumber,
                             bankName: firstItem.bankName || item.bankName,
+                            paymentDetails: firstItem.paymentDetails || item.paymentDetails,
                             notes: firstItem.notes || item.notes,
                             purchaseOrderNumber: firstItem.purchaseOrderNumber || item.purchaseOrderNumber,
                             dueDate: firstItem.dueDate || item.dueDate,
@@ -380,7 +382,7 @@ const add = async <T>(storeName: string, item: T): Promise<T> => {
         if (!userId || !companyId) throw new Error("User not authenticated");
 
         const originalItem = { ...item } as any;
-        const { paymentMethod, notes, subject, purchaseOrderNumber, dueDate, expiryDate, expectedDate, calculationMode, showDimensions, userId: _, ...itemToSave } = originalItem;
+        const { paymentMethod, paymentDetails, notes, subject, purchaseOrderNumber, dueDate, expiryDate, expectedDate, calculationMode, showDimensions, userId: _, ...itemToSave } = originalItem;
         
         if (tableName === 'purchase_orders') {
             if (dueDate) itemToSave.dueDate = dueDate;
@@ -450,6 +452,7 @@ const add = async <T>(storeName: string, item: T): Promise<T> => {
                 paymentMethod: firstItem.paymentMethod || savedItem.paymentMethod || originalItem.paymentMethod,
                 checkNumber: firstItem.checkNumber || savedItem.checkNumber || originalItem.checkNumber,
                 bankName: firstItem.bankName || savedItem.bankName || originalItem.bankName,
+                paymentDetails: firstItem.paymentDetails || savedItem.paymentDetails || originalItem.paymentDetails,
                 notes: firstItem.notes || savedItem.notes || originalItem.notes,
                 purchaseOrderNumber: firstItem.purchaseOrderNumber || savedItem.purchaseOrderNumber || originalItem.purchaseOrderNumber,
                 dueDate: firstItem.dueDate || savedItem.dueDate || originalItem.dueDate,
@@ -478,7 +481,7 @@ const update = async <T extends { id: string }>(storeName: string, item: T): Pro
         if (!companyId) throw new Error("User not authenticated");
 
         const originalItem = { ...item } as any;
-        const { id, paymentMethod, notes, subject, purchaseOrderNumber, dueDate, expiryDate, expectedDate, calculationMode, showDimensions, user_id, userId: _, created_at, ...itemToSave } = originalItem;
+        const { id, paymentMethod, paymentDetails, notes, subject, purchaseOrderNumber, dueDate, expiryDate, expectedDate, calculationMode, showDimensions, user_id, userId: _, created_at, ...itemToSave } = originalItem;
         
         if (tableName === 'purchase_orders') {
             if (dueDate) itemToSave.dueDate = dueDate;
@@ -554,6 +557,7 @@ const update = async <T extends { id: string }>(storeName: string, item: T): Pro
                 paymentMethod: firstItem.paymentMethod || savedItem.paymentMethod || originalItem.paymentMethod,
                 checkNumber: firstItem.checkNumber || savedItem.checkNumber || originalItem.checkNumber,
                 bankName: firstItem.bankName || savedItem.bankName || originalItem.bankName,
+                paymentDetails: firstItem.paymentDetails || savedItem.paymentDetails || originalItem.paymentDetails,
                 notes: firstItem.notes || savedItem.notes || originalItem.notes,
                 purchaseOrderNumber: firstItem.purchaseOrderNumber || savedItem.purchaseOrderNumber || originalItem.purchaseOrderNumber,
                 dueDate: firstItem.dueDate || savedItem.dueDate || originalItem.dueDate,
@@ -699,7 +703,7 @@ const bulkUpdate = async <T extends { id: string }>(storeName: string, items: T[
             const chunk = items.slice(i, i + chunkSize);
             
             let cleanedChunk = chunk.map(item => {
-                const { id, paymentMethod, notes, subject, purchaseOrderNumber, dueDate, expiryDate, expectedDate, calculationMode, showDimensions, user_id, userId, created_at, ...itemToSave } = item as any;
+                const { id, paymentMethod, paymentDetails, notes, subject, purchaseOrderNumber, dueDate, expiryDate, expectedDate, calculationMode, showDimensions, user_id, userId, created_at, ...itemToSave } = item as any;
                 return { id, ...itemToSave, company_id: companyId };
             });
 
@@ -875,6 +879,7 @@ export const dbService = {
                             clientPosition: 'right',
                             defaultCurrencyCode: 'MAD',
                             defaultTva: 20,
+                            groupDocumentsByYear: localStorage.getItem(LOCAL_STORAGE_KEYS.GROUP_DOCUMENTS_BY_YEAR) === 'true',
                             invoiceNumbering: { prefix: 'FA', yearFormat: 'YYYY', startNumber: 1, padding: 5, separator: '/' },
                             quoteNumbering: { prefix: 'DE', yearFormat: 'YYYY', startNumber: 1, padding: 5, separator: '/' },
                             deliveryNoteNumbering: { prefix: 'BL', yearFormat: 'YYYY', startNumber: 1, padding: 5, separator: '/' },
@@ -1013,6 +1018,15 @@ export const dbService = {
                         settings.defaultTva = 20; // Default TVA is 20%
                     }
 
+                    const localGroupByYear = localStorage.getItem(LOCAL_STORAGE_KEYS.GROUP_DOCUMENTS_BY_YEAR);
+                    if (dbCustom.groupDocumentsByYear !== undefined) {
+                        settings.groupDocumentsByYear = Boolean(dbCustom.groupDocumentsByYear);
+                    } else if (localGroupByYear !== null) {
+                        settings.groupDocumentsByYear = localGroupByYear === 'true';
+                    } else if (settings.groupDocumentsByYear === undefined) {
+                        settings.groupDocumentsByYear = false;
+                    }
+
                     try {
                         localStorage.setItem(LOCAL_STORAGE_KEYS.SHOW_AMOUNT_IN_WORDS, String(settings.showAmountInWords));
                         localStorage.setItem(LOCAL_STORAGE_KEYS.DOCUMENT_INFO_POSITION, settings.documentInfoPosition || 'right');
@@ -1027,6 +1041,7 @@ export const dbService = {
                         localStorage.setItem(LOCAL_STORAGE_KEYS.CLIENT_POSITION, settings.clientPosition || 'right');
                         localStorage.setItem(LOCAL_STORAGE_KEYS.DEFAULT_CURRENCY_CODE, settings.defaultCurrencyCode || 'MAD');
                         localStorage.setItem(LOCAL_STORAGE_KEYS.DEFAULT_TVA, String(settings.defaultTva ?? 20));
+                        localStorage.setItem(LOCAL_STORAGE_KEYS.GROUP_DOCUMENTS_BY_YEAR, String(Boolean(settings.groupDocumentsByYear)));
                     } catch (storageErr) {
                         console.error("Failed to write loaded settings to localStorage", storageErr);
                     }
@@ -1045,6 +1060,7 @@ export const dbService = {
                     settings.clientPosition = settings.clientPosition ?? 'right';
                     settings.defaultCurrencyCode = settings.defaultCurrencyCode ?? 'MAD';
                     settings.defaultTva = settings.defaultTva ?? 20;
+                    settings.groupDocumentsByYear = settings.groupDocumentsByYear ?? false;
                 }
             }
             return settings;
@@ -1110,6 +1126,9 @@ export const dbService = {
                 if (settings.defaultTva !== undefined) {
                     localStorage.setItem(LOCAL_STORAGE_KEYS.DEFAULT_TVA, String(settings.defaultTva));
                 }
+                if (settings.groupDocumentsByYear !== undefined) {
+                    localStorage.setItem(LOCAL_STORAGE_KEYS.GROUP_DOCUMENTS_BY_YEAR, String(Boolean(settings.groupDocumentsByYear)));
+                }
             } catch (e) {
                 console.error("Error saving to localStorage in db.ts:", e);
             }
@@ -1131,7 +1150,8 @@ export const dbService = {
                 showTableBorders: settings.showTableBorders,
                 clientPosition: settings.clientPosition,
                 defaultCurrencyCode: settings.defaultCurrencyCode,
-                defaultTva: settings.defaultTva
+                defaultTva: settings.defaultTva,
+                groupDocumentsByYear: Boolean(settings.groupDocumentsByYear)
             };
             
             const { data: existingRow, error: fetchError } = await supabase
@@ -1161,6 +1181,7 @@ export const dbService = {
             delete (cleanData as any).clientPosition; // Remove to avoid Supabase schema error
             delete (cleanData as any).defaultCurrencyCode; // Remove to avoid Supabase schema error
             delete (cleanData as any).defaultTva; // Remove to avoid Supabase schema error
+            delete (cleanData as any).groupDocumentsByYear; // Remove to avoid Supabase schema error
 
             let resultData, resultError;
 
@@ -1203,7 +1224,8 @@ export const dbService = {
                 showTableBorders: settings.showTableBorders,
                 clientPosition: settings.clientPosition,
                 defaultCurrencyCode: settings.defaultCurrencyCode,
-                defaultTva: settings.defaultTva
+                defaultTva: settings.defaultTva,
+                groupDocumentsByYear: Boolean(settings.groupDocumentsByYear)
             };
             return finalResult;
         }

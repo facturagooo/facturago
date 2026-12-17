@@ -1,7 +1,7 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import Header from './Header';
 import ChangeStatusModal from './ChangeStatusModal';
 import CreateQuoteModal from './CreateQuoteModal';
@@ -12,6 +12,8 @@ import { generatePDF, printDocument } from '../services/pdfService';
 import { useLanguage } from '../contexts/LanguageContext';
 import { shareDocument } from '../services/shareService';
 import DocumentPreviewModal from './DocumentPreviewModal';
+import { extractDocumentYear, groupItemsByYear } from '../utils/yearHelper';
+import { YearFolderGrid, YearFolderHeaderBar } from './YearFolderView';
 
 const statusColors: { [key in QuoteStatus]: string } = {
     [QuoteStatus.Created]: 'bg-blue-100 text-blue-700',
@@ -32,7 +34,7 @@ interface QuotesProps {
     clients?: Client[];
     products?: Product[];
     companySettings?: CompanySettings | null;
-    generateDocumentId?: () => string;
+    generateDocumentId?: (targetYear?: number) => string;
 }
 
 const Quotes: React.FC<QuotesProps> = ({ 
@@ -48,6 +50,7 @@ const Quotes: React.FC<QuotesProps> = ({
     generateDocumentId
 }) => {
     const navigate = useNavigate();
+    const location = useLocation();
     const { t, isRTL } = useLanguage();
     const [isStatusModalOpen, setIsStatusModalOpen] = useState(false);
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -56,6 +59,19 @@ const Quotes: React.FC<QuotesProps> = ({
     const [convertingId, setConvertingId] = useState<string | null>(null);
     const [downloadingId, setDownloadingId] = useState<string | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
+    const groupByYear = Boolean(companySettings?.groupDocumentsByYear);
+    const [selectedYear, setSelectedYear] = useState<number | null>(null);
+
+    useEffect(() => {
+        if (!groupByYear) setSelectedYear(null);
+    }, [groupByYear]);
+
+    useEffect(() => {
+        if (location.state && (location.state as any).year) {
+            setSelectedYear(Number((location.state as any).year));
+            window.history.replaceState({}, document.title);
+        }
+    }, [location]);
 
     // Responsive items per page
     const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
@@ -65,10 +81,23 @@ const Quotes: React.FC<QuotesProps> = ({
         return () => window.removeEventListener('resize', handleResize);
     }, []);
 
+    const yearGroups = useMemo(
+        () => groupItemsByYear(quotes, (q) => q.amount || 0),
+        [quotes]
+    );
+    const showFolderGrid = groupByYear && selectedYear === null && searchTerm.trim() === '';
+
     // Pagination State
     const [currentPage, setCurrentPage] = useState(1);
     const itemsPerPage = 10;
-    const filteredQuotes = quotes.filter(quote => {
+    const yearScopedQuotes = useMemo(() => {
+        if (groupByYear && selectedYear !== null) {
+            return quotes.filter(q => extractDocumentYear(q) === selectedYear);
+        }
+        return quotes;
+    }, [quotes, groupByYear, selectedYear]);
+
+    const filteredQuotes = yearScopedQuotes.filter(quote => {
         const term = searchTerm.toLowerCase();
         return (
             (quote.documentId || quote.id).toLowerCase().includes(term) ||
@@ -110,7 +139,7 @@ const Quotes: React.FC<QuotesProps> = ({
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [quotes.length, searchTerm, itemsPerPage]);
+    }, [quotes.length, searchTerm, itemsPerPage, selectedYear]);
 
     // Delete Modal State
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
@@ -322,7 +351,32 @@ const Quotes: React.FC<QuotesProps> = ({
                 />
             )}
 
-            <div className="rounded-lg bg-white shadow-sm ring-1 ring-neutral-200">
+            {showFolderGrid ? (
+                <YearFolderGrid
+                    groups={yearGroups}
+                    onSelectYear={(yr) => setSelectedYear(yr)}
+                    itemLabelPlural={t('quotes').toLowerCase()}
+                    itemLabelSingular={t('quotes').toLowerCase()}
+                    currencyCode={companySettings?.defaultCurrencyCode || 'MAD'}
+                    searchTerm={searchTerm}
+                    onSearchChange={setSearchTerm}
+                />
+            ) : (
+                <>
+                    {groupByYear && selectedYear !== null && (
+                        <YearFolderHeaderBar
+                            selectedYear={selectedYear}
+                            availableYears={yearGroups.map(g => g.year)}
+                            onBack={() => { setSelectedYear(null); setSearchTerm(''); }}
+                            onChangeYear={(yr) => setSelectedYear(yr)}
+                            documentCount={yearScopedQuotes.length}
+                            itemLabelPlural={t('quotes').toLowerCase()}
+                            itemLabelSingular={t('quotes').toLowerCase()}
+                            totalAmount={yearScopedQuotes.reduce((acc, q) => acc + (q.amount || 0), 0)}
+                            currencyCode={companySettings?.defaultCurrencyCode || 'MAD'}
+                        />
+                    )}
+                    <div className="rounded-lg bg-white shadow-sm ring-1 ring-neutral-200">
                 <div className="p-4 border-b border-neutral-200">
                      <div className="relative">
                         <div className="pointer-events-none absolute inset-y-0 flex items-center pl-3 rtl:right-0 rtl:pr-3">
@@ -493,6 +547,8 @@ const Quotes: React.FC<QuotesProps> = ({
                     </div>
                 )}
             </div>
+                </>
+            )}
 
             {/* Menu Dropdown via Portal */}
             {activeMenuId && activeQuote && menuPosition && createPortal(

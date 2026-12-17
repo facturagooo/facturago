@@ -1,10 +1,11 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { X, Plus, Trash2, ScanLine, Calculator, FileText, CreditCard, Loader2, Package, Square, Ruler, Weight, Hash, Tag, Coins, Layers, AlertTriangle } from 'lucide-react';
-import { Client, Product, Invoice, LineItem, InvoiceStatus, CompanySettings } from '../types';
+import { Client, Product, Invoice, LineItem, InvoiceStatus, CompanySettings, PaymentDetailItem } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
 import { parseDecimalInput, formatDecimalForInput } from '../services/currencyService';
 import SearchableProductSelect from './SearchableProductSelect';
+import { extractDocumentYear } from '../utils/yearHelper';
 
 interface CreateInvoiceModalProps {
     isOpen: boolean;
@@ -16,7 +17,7 @@ interface CreateInvoiceModalProps {
     prefilledPO?: string;
     prefilledOrder?: any;
     companySettings?: CompanySettings | null;
-    generateDocumentId?: () => string;
+    generateDocumentId?: (targetYear?: number) => string;
 }
 
 const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose, onSave, clients, products, invoiceToEdit, prefilledPO, prefilledOrder, companySettings, generateDocumentId }) => {
@@ -30,6 +31,7 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
 
     const [clientId, setClientId] = useState('');
     const [documentId, setDocumentId] = useState('');
+    const [isDocIdManuallyEdited, setIsDocIdManuallyEdited] = useState(false);
     const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
     const [dueDate, setDueDate] = useState('');
     const [subject, setSubject] = useState('');
@@ -43,6 +45,15 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
     const [invoicePaymentMethod, setInvoicePaymentMethod] = useState('');
     const [checkNumber, setCheckNumber] = useState('');
     const [bankName, setBankName] = useState('');
+    const [paymentEntries, setPaymentEntries] = useState<Array<{
+        id: string;
+        method: 'Virement' | 'Chèque' | 'Effet' | 'Espèces' | 'Carte Bancaire';
+        number: string;
+        bankName: string;
+        amount: string;
+        dueDate: string;
+        isExisting?: boolean;
+    }>>([]);
     const [notes, setNotes] = useState('');
     const [calculationMode, setCalculationMode] = useState<'piece' | 'm2' | 'ml' | 'kg' | 'days'>('piece');
     const [lineItems, setLineItems] = useState<LineItem[]>([]);
@@ -82,6 +93,7 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
             if (invoiceToEdit) {
                 setClientId(invoiceToEdit.clientId);
                 setDocumentId(invoiceToEdit.documentId || '');
+                setIsDocIdManuallyEdited(true);
                 setDate(invoiceToEdit.date);
                 setDueDate(invoiceToEdit.dueDate || invoiceToEdit.lineItems[0]?.dueDate || new Date(new Date(invoiceToEdit.date).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]);
                 setSubject(invoiceToEdit.subject || invoiceToEdit.lineItems[0]?.subject || '');
@@ -93,10 +105,40 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
                 setReference(ref);
                 setShowReferenceField(!!ref);
                 const pm = invoiceToEdit.paymentMethod || invoiceToEdit.lineItems[0]?.paymentMethod || '';
-                setInvoicePaymentMethod(pm);
-                setShowPaymentMethodField(!!pm);
-                setCheckNumber(invoiceToEdit.checkNumber || '');
-                setBankName(invoiceToEdit.bankName || '');
+                const savedDetails: PaymentDetailItem[] = invoiceToEdit.paymentDetails || invoiceToEdit.lineItems[0]?.paymentDetails || [];
+                const loadedCheckNumber = invoiceToEdit.checkNumber || invoiceToEdit.lineItems[0]?.checkNumber || '';
+                const loadedBankName = invoiceToEdit.bankName || invoiceToEdit.lineItems[0]?.bankName || '';
+                const isMixedSaved = savedDetails.length > 1 && new Set(savedDetails.map(d => d.method)).size > 1;
+                const resolvedPm = isMixedSaved || (pm && pm.includes('/')) ? 'Paiement multiple' : pm;
+
+                setInvoicePaymentMethod(resolvedPm);
+                setShowPaymentMethodField(!!resolvedPm || savedDetails.length > 0);
+                setCheckNumber(loadedCheckNumber);
+                setBankName(loadedBankName);
+
+                if (savedDetails.length > 0) {
+                    setPaymentEntries(savedDetails.map((d, idx) => ({
+                        id: d.id || `existing-${idx}-${Date.now()}`,
+                        method: (['Virement', 'Chèque', 'Effet', 'Espèces', 'Carte Bancaire'].includes(d.method) ? d.method : 'Chèque') as any,
+                        number: d.number || '',
+                        bankName: d.bankName || '',
+                        amount: d.amount ? formatDecimalForInput(d.amount, language) : '',
+                        dueDate: d.dueDate || '',
+                        isExisting: true
+                    })));
+                } else if (resolvedPm === 'Chèque' || resolvedPm === 'Effet') {
+                    setPaymentEntries([{
+                        id: `entry-0-${Date.now()}`,
+                        method: resolvedPm as any,
+                        number: loadedCheckNumber,
+                        bankName: loadedBankName,
+                        amount: '',
+                        dueDate: '',
+                        isExisting: Boolean(loadedCheckNumber || loadedBankName)
+                    }]);
+                } else {
+                    setPaymentEntries([]);
+                }
                 setNotes(invoiceToEdit.notes || '');
                 // Read calculationMode from first line item
                 setCalculationMode(invoiceToEdit.lineItems[0]?.calculationMode || 'piece');
@@ -114,9 +156,11 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
                 setDiscountType(invoiceToEdit.discountType || 'percentage');
                 setDiscountValue(invoiceToEdit.discountValue ? formatDecimalForInput(invoiceToEdit.discountValue, language) : '');
             } else {
+                const todayStr = new Date().toISOString().split('T')[0];
                 setClientId('');
-                setDocumentId(generateDocumentId ? generateDocumentId() : '');
-                setDate(new Date().toISOString().split('T')[0]);
+                setIsDocIdManuallyEdited(false);
+                setDocumentId(generateDocumentId ? generateDocumentId(extractDocumentYear({ date: todayStr })) : '');
+                setDate(todayStr);
                 setDueDate('');
                 setSubject('');
                 setShowSubjectField(false);
@@ -128,6 +172,7 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
                 setShowPaymentMethodField(false);
                 setCheckNumber('');
                 setBankName('');
+                setPaymentEntries([]);
                 setShowDueDateField(false);
                 setNotes('');
                 setLineItems([]);
@@ -431,6 +476,47 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
             }
         }
 
+        const isMultiEntryMode = showPaymentMethodField && (invoicePaymentMethod === 'Chèque' || invoicePaymentMethod === 'Effet' || invoicePaymentMethod === 'Paiement multiple');
+        const cleanedPaymentDetails: PaymentDetailItem[] = isMultiEntryMode
+            ? paymentEntries
+                .filter(entry => entry.number.trim() || entry.bankName.trim() || parseDecimalInput(entry.amount) > 0 || entry.dueDate)
+                .map(entry => ({
+                    id: entry.id,
+                    method: entry.method,
+                    number: entry.number.trim() || undefined,
+                    bankName: entry.bankName.trim() || undefined,
+                    amount: parseDecimalInput(entry.amount) > 0 ? parseDecimalInput(entry.amount) : undefined,
+                    dueDate: entry.dueDate || undefined
+                }))
+            : [];
+
+        const uniqueMethods = Array.from(new Set(cleanedPaymentDetails.map(e => e.method).filter(Boolean)));
+        const resolvedPaymentMethod = showPaymentMethodField
+            ? (uniqueMethods.length > 1
+                ? uniqueMethods.join(' / ')
+                : (uniqueMethods.length === 1 ? uniqueMethods[0] : (invoicePaymentMethod === 'Paiement multiple' ? undefined : invoicePaymentMethod)))
+            : undefined;
+        const resolvedCheckNumber = isMultiEntryMode
+            ? (cleanedPaymentDetails.map(e => e.number).filter(Boolean).join(', ') || checkNumber || undefined)
+            : undefined;
+        const resolvedBankName = isMultiEntryMode
+            ? (Array.from(new Set(cleanedPaymentDetails.map(e => e.bankName).filter(Boolean))).join(', ') || bankName || undefined)
+            : undefined;
+
+        // Build individual Payment records for newly entered entries that have amounts
+        const newEntriesWithAmount = isMultiEntryMode
+            ? paymentEntries.filter(entry => !entry.isExisting && parseDecimalInput(entry.amount) > 0)
+            : [];
+        const initialPaymentsPayload = newEntriesWithAmount.length > 0
+            ? newEntriesWithAmount.map(entry => ({
+                amount: parseDecimalInput(entry.amount),
+                method: entry.method,
+                date: entry.dueDate || new Date().toISOString().split('T')[0],
+                reference: entry.number.trim() || undefined,
+                bankName: entry.bankName.trim() || undefined
+            }))
+            : undefined;
+
         // Store metadata in the first line item to avoid schema changes
         const updatedLineItems = [...lineItems];
         if (updatedLineItems.length > 0) {
@@ -442,9 +528,10 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
                 reference: showReferenceField ? reference : undefined,
                 dueDate: showDueDateField ? dueDate : undefined,
                 notes,
-                paymentMethod: showPaymentMethodField ? invoicePaymentMethod : undefined,
-                checkNumber: (showPaymentMethodField && invoicePaymentMethod === 'Chèque') ? checkNumber : undefined,
-                bankName: (showPaymentMethodField && invoicePaymentMethod === 'Chèque') ? bankName : undefined
+                paymentMethod: resolvedPaymentMethod,
+                checkNumber: resolvedCheckNumber,
+                bankName: resolvedBankName,
+                paymentDetails: cleanedPaymentDetails.length > 0 ? cleanedPaymentDetails : undefined
             };
         }
 
@@ -455,9 +542,10 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
             subject: showSubjectField ? subject : undefined, 
             purchaseOrderNumber: showPOField ? purchaseOrderNumber : undefined,
             reference: showReferenceField ? reference : undefined,
-            paymentMethod: showPaymentMethodField ? invoicePaymentMethod : undefined,
-            checkNumber: (showPaymentMethodField && invoicePaymentMethod === 'Chèque') ? checkNumber : undefined,
-            bankName: (showPaymentMethodField && invoicePaymentMethod === 'Chèque') ? bankName : undefined,
+            paymentMethod: resolvedPaymentMethod,
+            checkNumber: resolvedCheckNumber,
+            bankName: resolvedBankName,
+            paymentDetails: cleanedPaymentDetails.length > 0 ? cleanedPaymentDetails : undefined,
             notes,
             lineItems: updatedLineItems, status,
             subTotal: totals.subTotal, 
@@ -466,12 +554,13 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
             amountPaid: totalPaid,
             discountType: isDiscountEnabled ? discountType : undefined,
             discountValue: isDiscountEnabled ? parseDecimalInput(discountValue) : undefined,
-            initialPayment: newPaymentAmount > 0 ? { 
+            initialPayments: initialPaymentsPayload,
+            initialPayment: (!initialPaymentsPayload && newPaymentAmount > 0) ? { 
                 amount: newPaymentAmount, 
-                method: invoicePaymentMethod, 
+                method: (resolvedPaymentMethod && ['Virement', 'Chèque', 'Effet', 'Espèces', 'Carte Bancaire'].includes(resolvedPaymentMethod)) ? resolvedPaymentMethod : 'Virement', 
                 date: new Date().toISOString().split('T')[0],
-                checkNumber: (invoicePaymentMethod === 'Chèque') ? checkNumber : undefined,
-                bankName: (invoicePaymentMethod === 'Chèque') ? bankName : undefined
+                checkNumber: resolvedCheckNumber,
+                bankName: resolvedBankName
             } : undefined
         };
         setIsSubmitting(true);
@@ -508,7 +597,7 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
                             <input 
                                 type="text" 
                                 value={documentId} 
-                                onChange={(e) => setDocumentId(e.target.value)} 
+                                onChange={(e) => { setDocumentId(e.target.value); setIsDocIdManuallyEdited(true); }} 
                                 required
                                 placeholder="FAC-YYYY/XXXXX"
                                 className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12 font-mono"
@@ -523,7 +612,22 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
                         </div>
                         <div className="space-y-1">
                             <label className="block text-sm font-bold text-slate-700 ml-1">{t('date')} *</label>
-                            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12"/>
+                            <input
+                                type="date"
+                                value={date}
+                                onChange={(e) => {
+                                    const newDate = e.target.value;
+                                    const prevYear = extractDocumentYear({ date });
+                                    setDate(newDate);
+                                    if (!invoiceToEdit && !isDocIdManuallyEdited && generateDocumentId && newDate) {
+                                        const newYear = extractDocumentYear({ date: newDate });
+                                        if (newYear !== prevYear) {
+                                            setDocumentId(generateDocumentId(newYear));
+                                        }
+                                    }
+                                }}
+                                className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12"
+                            />
                         </div>
 
                         {showDueDateField && (
@@ -606,16 +710,48 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
                             <div className="space-y-1 md:col-span-2">
                                 <label className="block text-sm font-bold text-slate-700 ml-1">{t('paymentMethod')}</label>
                                 <div className="relative">
-                                    <select value={invoicePaymentMethod} onChange={(e) => setInvoicePaymentMethod(e.target.value)} className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12 pr-10">
+                                    <select
+                                        value={invoicePaymentMethod}
+                                        onChange={(e) => {
+                                            const nextMethod = e.target.value;
+                                            setInvoicePaymentMethod(nextMethod);
+                                            if (nextMethod === 'Chèque' || nextMethod === 'Effet' || nextMethod === 'Paiement multiple') {
+                                                const defaultRowMethod = nextMethod === 'Effet' ? 'Effet' : 'Chèque';
+                                                setPaymentEntries(prev => {
+                                                    if (prev.length === 0) {
+                                                        return [{
+                                                            id: `entry-${Date.now()}`,
+                                                            method: defaultRowMethod,
+                                                            number: checkNumber || '',
+                                                            bankName: bankName || '',
+                                                            amount: '',
+                                                            dueDate: '',
+                                                            isExisting: false
+                                                        }];
+                                                    }
+                                                    if (nextMethod === 'Chèque' || nextMethod === 'Effet') {
+                                                        const allSameNonMixed = prev.length === 1 && !prev[0].isExisting;
+                                                        if (allSameNonMixed) {
+                                                            return [{ ...prev[0], method: nextMethod }];
+                                                        }
+                                                    }
+                                                    return prev;
+                                                });
+                                            }
+                                        }}
+                                        className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12 pr-10"
+                                    >
                                         <option value="">-- {t('select')} --</option>
                                         <option value="Virement">Virement</option>
                                         <option value="Chèque">Chèque</option>
+                                        <option value="Effet">Effet</option>
                                         <option value="Espèces">Espèces</option>
                                         <option value="Carte Bancaire">Carte Bancaire</option>
+                                        <option value="Paiement multiple">Paiement multiple (Chèques / Effets / ...)</option>
                                     </select>
                                     <button 
                                         type="button"
-                                        onClick={() => { setInvoicePaymentMethod(''); setCheckNumber(''); setBankName(''); setShowPaymentMethodField(false); }}
+                                        onClick={() => { setInvoicePaymentMethod(''); setCheckNumber(''); setBankName(''); setPaymentEntries([]); setShowPaymentMethodField(false); }}
                                         className="absolute right-8 top-1/2 -translate-y-1/2 text-slate-400 hover:text-red-500 transition-colors"
                                     >
                                         <X size={16} />
@@ -680,27 +816,179 @@ const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({ isOpen, onClose
                             </div>
                         )}
 
-                        {showPaymentMethodField && invoicePaymentMethod === 'Chèque' && (
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:col-span-2 p-4 bg-emerald-50/50 rounded-2xl border border-emerald-100 animate-in fade-in slide-in-from-top-2 duration-200">
-                                <div className="space-y-1">
-                                    <label className="block text-sm font-bold text-emerald-700 ml-1">Numéro de chèque</label>
-                                    <input 
-                                        type="text" 
-                                        value={checkNumber} 
-                                        onChange={(e) => setCheckNumber(e.target.value)} 
-                                        placeholder="Ex: 1234567" 
-                                        className="block w-full rounded-xl border-emerald-200 bg-white shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12"
-                                    />
+                        {showPaymentMethodField && (invoicePaymentMethod === 'Chèque' || invoicePaymentMethod === 'Effet' || invoicePaymentMethod === 'Paiement multiple') && (
+                            <div className="md:col-span-2 p-4 bg-emerald-50/50 rounded-2xl border border-emerald-100 space-y-3 animate-in fade-in slide-in-from-top-2 duration-200">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-sm font-bold text-emerald-800">
+                                            {invoicePaymentMethod === 'Effet'
+                                                ? `Détails des effets (${paymentEntries.length})`
+                                                : invoicePaymentMethod === 'Chèque'
+                                                    ? `Détails des chèques (${paymentEntries.length})`
+                                                    : `Détails des règlements (${paymentEntries.length})`}
+                                        </span>
+                                        {(() => {
+                                            const totalEntered = paymentEntries.reduce((sum, e) => sum + parseDecimalInput(e.amount), 0);
+                                            if (totalEntered > 0) {
+                                                return (
+                                                    <span className="text-xs font-bold bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-lg">
+                                                        Total : {totalEntered.toLocaleString(language === 'ar' ? 'ar-MA' : 'fr-FR', { minimumFractionDigits: 2 })} {companySettings?.defaultCurrencyCode || 'MAD'}
+                                                    </span>
+                                                );
+                                            }
+                                            return null;
+                                        })()}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const defaultRowMethod = invoicePaymentMethod === 'Effet' ? 'Effet' : 'Chèque';
+                                            setPaymentEntries(prev => [
+                                                ...prev,
+                                                {
+                                                    id: `entry-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                                    method: defaultRowMethod,
+                                                    number: '',
+                                                    bankName: prev[prev.length - 1]?.bankName || '',
+                                                    amount: '',
+                                                    dueDate: '',
+                                                    isExisting: false
+                                                }
+                                            ]);
+                                        }}
+                                        className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-white hover:bg-emerald-100 px-3 py-1.5 rounded-xl border border-emerald-200 shadow-xs transition-all active:scale-95"
+                                    >
+                                        <Plus size={14} className="stroke-[2.5]" />
+                                        {invoicePaymentMethod === 'Effet'
+                                            ? 'Ajouter un effet'
+                                            : invoicePaymentMethod === 'Chèque'
+                                                ? 'Ajouter un chèque'
+                                                : 'Ajouter un règlement'}
+                                    </button>
                                 </div>
-                                <div className="space-y-1">
-                                    <label className="block text-sm font-bold text-emerald-700 ml-1">La banque</label>
-                                    <input 
-                                        type="text" 
-                                        value={bankName} 
-                                        onChange={(e) => setBankName(e.target.value)} 
-                                        placeholder="Ex: Attijariwafa bank" 
-                                        className="block w-full rounded-xl border-emerald-200 bg-white shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12"
-                                    />
+
+                                <div className="space-y-2.5">
+                                    {paymentEntries.map((entry, idx) => {
+                                        const showMethodSelect = invoicePaymentMethod === 'Paiement multiple' || paymentEntries.length > 1;
+                                        const isCheckOrEffet = entry.method === 'Chèque' || entry.method === 'Effet';
+                                        const updateEntry = (patch: Partial<typeof entry>) => {
+                                            setPaymentEntries(prev => {
+                                                const next = prev.map((item, i) => i === idx ? { ...item, ...patch } : item);
+                                                if (patch.amount !== undefined) {
+                                                    const newEntriesSum = next
+                                                        .filter(it => !it.isExisting)
+                                                        .reduce((s, it) => s + parseDecimalInput(it.amount), 0);
+                                                    setNewPaymentAmount(newEntriesSum);
+                                                }
+                                                return next;
+                                            });
+                                        };
+                                        const removeEntry = () => {
+                                            setPaymentEntries(prev => {
+                                                const next = prev.filter((_, i) => i !== idx);
+                                                const newEntriesSum = next
+                                                    .filter(it => !it.isExisting)
+                                                    .reduce((s, it) => s + parseDecimalInput(it.amount), 0);
+                                                setNewPaymentAmount(newEntriesSum);
+                                                return next;
+                                            });
+                                        };
+
+                                        return (
+                                            <div key={entry.id} className="bg-white rounded-xl border border-emerald-100 p-3 shadow-xs space-y-2.5">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-emerald-100 text-emerald-700 text-xs font-black">
+                                                            #{idx + 1}
+                                                        </span>
+                                                        {showMethodSelect ? (
+                                                            <select
+                                                                value={entry.method}
+                                                                onChange={(e) => updateEntry({ method: e.target.value as any })}
+                                                                className="rounded-lg border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 h-8 py-0 px-2.5 focus:border-emerald-500 focus:ring-emerald-500"
+                                                            >
+                                                                <option value="Chèque">Chèque</option>
+                                                                <option value="Effet">Effet</option>
+                                                                <option value="Virement">Virement</option>
+                                                                <option value="Espèces">Espèces</option>
+                                                                <option value="Carte Bancaire">Carte Bancaire</option>
+                                                            </select>
+                                                        ) : (
+                                                            <span className="text-xs font-bold text-slate-600">{entry.method}</span>
+                                                        )}
+                                                        {entry.isExisting && (
+                                                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                                                                Enregistré
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {paymentEntries.length > 1 && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={removeEntry}
+                                                            className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                                                            title="Supprimer"
+                                                        >
+                                                            <Trash2 size={15} />
+                                                        </button>
+                                                    )}
+                                                </div>
+
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                                                    {isCheckOrEffet && (
+                                                        <div className="space-y-1">
+                                                            <label className="block text-[11px] font-bold text-emerald-700 ml-1">
+                                                                {entry.method === 'Effet' ? "N° d'effet" : 'N° de chèque'}
+                                                            </label>
+                                                            <input
+                                                                type="text"
+                                                                value={entry.number}
+                                                                onChange={(e) => updateEntry({ number: e.target.value })}
+                                                                placeholder="Ex: 1234567"
+                                                                className="block w-full rounded-xl border-emerald-200 bg-white shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-xs h-10 px-3"
+                                                            />
+                                                        </div>
+                                                    )}
+                                                    {isCheckOrEffet && (
+                                                        <div className="space-y-1">
+                                                            <label className="block text-[11px] font-bold text-emerald-700 ml-1">Banque</label>
+                                                            <input
+                                                                type="text"
+                                                                value={entry.bankName}
+                                                                onChange={(e) => updateEntry({ bankName: e.target.value })}
+                                                                placeholder="Ex: Attijariwafa bank"
+                                                                className="block w-full rounded-xl border-emerald-200 bg-white shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-xs h-10 px-3"
+                                                            />
+                                                        </div>
+                                                    )}
+                                                    <div className="space-y-1">
+                                                        <label className="block text-[11px] font-bold text-slate-600 ml-1">
+                                                            Montant ({companySettings?.defaultCurrencyCode || 'MAD'})
+                                                        </label>
+                                                        <input
+                                                            type="text"
+                                                            inputMode="decimal"
+                                                            value={entry.amount}
+                                                            onChange={(e) => updateEntry({ amount: e.target.value })}
+                                                            placeholder="Optionnel"
+                                                            className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-xs font-bold h-10 px-3"
+                                                        />
+                                                    </div>
+                                                    <div className="space-y-1">
+                                                        <label className="block text-[11px] font-bold text-slate-600 ml-1">
+                                                            Date / Échéance
+                                                        </label>
+                                                        <input
+                                                            type="date"
+                                                            value={entry.dueDate}
+                                                            onChange={(e) => updateEntry({ dueDate: e.target.value })}
+                                                            className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-xs h-10 px-3"
+                                                        />
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
                                 </div>
                             </div>
                         )}

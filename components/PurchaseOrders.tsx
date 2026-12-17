@@ -1,7 +1,7 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import Header from './Header';
 import CreatePurchaseOrderModal from './CreatePurchaseOrderModal';
 import ConfirmationModal from './ConfirmationModal';
@@ -9,6 +9,8 @@ import { Plus, Search, Pencil, RefreshCw, Download, FileText, MoreVertical, Truc
 import { PurchaseOrder, PurchaseOrderStatus, Supplier, Product, CompanySettings } from '../types';
 import { generatePDF, printDocument } from '../services/pdfService';
 import { useLanguage } from '../contexts/LanguageContext';
+import { extractDocumentYear, groupItemsByYear } from '../utils/yearHelper';
+import { YearFolderGrid, YearFolderHeaderBar } from './YearFolderView';
 
 const statusColors: { [key in PurchaseOrderStatus]: string } = {
     [PurchaseOrderStatus.Draft]: 'bg-neutral-100 text-neutral-600',
@@ -37,7 +39,7 @@ interface PurchaseOrdersProps {
     onDeleteOrder?: (id: string) => void;
     onConvertToInvoice?: (order: PurchaseOrder) => void;
     companySettings?: CompanySettings | null;
-    generateDocumentId?: () => string;
+    generateDocumentId?: (targetYear?: number) => string;
 }
 
 const PurchaseOrders: React.FC<PurchaseOrdersProps> = ({ 
@@ -54,10 +56,24 @@ const PurchaseOrders: React.FC<PurchaseOrdersProps> = ({
 }) => {
     const { t, isRTL, language } = useLanguage();
     const navigate = useNavigate();
+    const location = useLocation();
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
     const [orderToEdit, setOrderToEdit] = useState<PurchaseOrder | null>(null);
     const [downloadingId, setDownloadingId] = useState<string | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
+    const groupByYear = Boolean(companySettings?.groupDocumentsByYear);
+    const [selectedYear, setSelectedYear] = useState<number | null>(null);
+
+    useEffect(() => {
+        if (!groupByYear) setSelectedYear(null);
+    }, [groupByYear]);
+
+    useEffect(() => {
+        if (location.state && (location.state as any).year) {
+            setSelectedYear(Number((location.state as any).year));
+            window.history.replaceState({}, document.title);
+        }
+    }, [location]);
 
     // Responsive items per page
     const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
@@ -67,10 +83,23 @@ const PurchaseOrders: React.FC<PurchaseOrdersProps> = ({
         return () => window.removeEventListener('resize', handleResize);
     }, []);
 
+    const yearGroups = useMemo(
+        () => groupItemsByYear(orders, (o) => o.totalAmount || 0),
+        [orders]
+    );
+    const showFolderGrid = groupByYear && selectedYear === null && searchTerm.trim() === '';
+
     // Pagination State
     const [currentPage, setCurrentPage] = useState(1);
     const itemsPerPage = 10;
-    const filteredOrders = orders.filter(order => {
+    const yearScopedOrders = useMemo(() => {
+        if (groupByYear && selectedYear !== null) {
+            return orders.filter(o => extractDocumentYear(o) === selectedYear);
+        }
+        return orders;
+    }, [orders, groupByYear, selectedYear]);
+
+    const filteredOrders = yearScopedOrders.filter(order => {
         const term = searchTerm.toLowerCase();
         return (
             (order.documentId || order.id).toLowerCase().includes(term) ||
@@ -112,7 +141,7 @@ const PurchaseOrders: React.FC<PurchaseOrdersProps> = ({
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [orders.length, searchTerm, itemsPerPage]);
+    }, [orders.length, searchTerm, itemsPerPage, selectedYear]);
 
     // Delete Modal State
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
@@ -273,7 +302,32 @@ const PurchaseOrders: React.FC<PurchaseOrdersProps> = ({
                 message={t('confirmDeleteMessage')}
             />
 
-            <div className="rounded-lg bg-white shadow-sm ring-1 ring-neutral-200 overflow-hidden">
+            {showFolderGrid ? (
+                <YearFolderGrid
+                    groups={yearGroups}
+                    onSelectYear={(yr) => setSelectedYear(yr)}
+                    itemLabelPlural={t('purchaseOrders').toLowerCase()}
+                    itemLabelSingular={t('purchaseOrders').toLowerCase()}
+                    currencyCode={companySettings?.defaultCurrencyCode || 'MAD'}
+                    searchTerm={searchTerm}
+                    onSearchChange={setSearchTerm}
+                />
+            ) : (
+                <>
+                    {groupByYear && selectedYear !== null && (
+                        <YearFolderHeaderBar
+                            selectedYear={selectedYear}
+                            availableYears={yearGroups.map(g => g.year)}
+                            onBack={() => { setSelectedYear(null); setSearchTerm(''); }}
+                            onChangeYear={(yr) => setSelectedYear(yr)}
+                            documentCount={yearScopedOrders.length}
+                            itemLabelPlural={t('purchaseOrders').toLowerCase()}
+                            itemLabelSingular={t('purchaseOrders').toLowerCase()}
+                            totalAmount={yearScopedOrders.reduce((acc, o) => acc + (o.totalAmount || 0), 0)}
+                            currencyCode={companySettings?.defaultCurrencyCode || 'MAD'}
+                        />
+                    )}
+                    <div className="rounded-lg bg-white shadow-sm ring-1 ring-neutral-200 overflow-hidden">
                 <div className="p-4 border-b border-neutral-200">
                      <div className="relative">
                         <div className={`pointer-events-none absolute inset-y-0 flex items-center ${isRTL ? 'right-0 pr-3' : 'left-0 pl-3'}`}>
@@ -459,6 +513,8 @@ const PurchaseOrders: React.FC<PurchaseOrdersProps> = ({
                     </div>
                 )}
             </div>
+                </>
+            )}
 
             {/* Menu Dropdown via Portal */}
             {activeMenuId && activeOrder && menuPosition && createPortal(

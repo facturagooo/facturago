@@ -5,6 +5,7 @@ import { Supplier, Product, PurchaseOrder, LineItem, PurchaseOrderStatus, Compan
 import { useLanguage } from '../contexts/LanguageContext';
 import { parseDecimalInput, formatDecimalForInput } from '../services/currencyService';
 import SearchableProductSelect from './SearchableProductSelect';
+import { extractDocumentYear } from '../utils/yearHelper';
 
 interface CreatePurchaseOrderModalProps {
     isOpen: boolean;
@@ -14,7 +15,7 @@ interface CreatePurchaseOrderModalProps {
     products: Product[];
     orderToEdit?: PurchaseOrder | null;
     companySettings?: CompanySettings | null;
-    generateDocumentId?: () => string;
+    generateDocumentId?: (targetYear?: number) => string;
 }
 
 const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> = ({ isOpen, onClose, onSave, suppliers, products, orderToEdit, companySettings, generateDocumentId }) => {
@@ -27,6 +28,7 @@ const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> = ({ isO
 
     const [supplierId, setSupplierId] = useState('');
     const [documentId, setDocumentId] = useState('');
+    const [isDocIdManuallyEdited, setIsDocIdManuallyEdited] = useState(false);
     const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
     const [expectedDate, setExpectedDate] = useState('');
     const [dueDate, setDueDate] = useState('');
@@ -74,6 +76,7 @@ const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> = ({ isO
             if (orderToEdit) {
                 setSupplierId(orderToEdit.supplierId);
                 setDocumentId(orderToEdit.documentId || '');
+                setIsDocIdManuallyEdited(true);
                 setDate(orderToEdit.date);
                 
                 setDueDate(orderToEdit.dueDate || orderToEdit.lineItems[0]?.dueDate || '');
@@ -108,9 +111,11 @@ const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> = ({ isO
                 setDiscountType(orderToEdit.discountType || 'percentage');
                 setDiscountValue(orderToEdit.discountValue ? formatDecimalForInput(orderToEdit.discountValue, language) : '');
             } else {
+                const todayStr = new Date().toISOString().split('T')[0];
                 setSupplierId('');
-                setDocumentId(generateDocumentId ? generateDocumentId() : '');
-                setDate(new Date().toISOString().split('T')[0]);
+                setIsDocIdManuallyEdited(false);
+                setDocumentId(generateDocumentId ? generateDocumentId(extractDocumentYear({ date: todayStr })) : '');
+                setDate(todayStr);
                 setExpectedDate('');
                 setDueDate('');
                 setAmountPaid('0');
@@ -303,8 +308,8 @@ const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> = ({ isO
                 expectedDate: showExpectedDateField ? expectedDate : undefined,
                 subject: showSubjectField ? subject : undefined,
                 paymentMethod: showPaymentMethodField ? paymentMethod : undefined,
-                checkNumber: (showPaymentMethodField && paymentMethod === 'Chèque') ? checkNumber : undefined,
-                bankName: (showPaymentMethodField && paymentMethod === 'Chèque') ? bankName : undefined,
+                checkNumber: (showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet')) ? checkNumber : undefined,
+                bankName: (showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet')) ? bankName : undefined,
                 notes
             };
         }
@@ -319,8 +324,8 @@ const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> = ({ isO
             expectedDate: showExpectedDateField ? expectedDate : undefined, 
             subject: showSubjectField ? subject : undefined, 
             paymentMethod: showPaymentMethodField ? paymentMethod : undefined,
-            checkNumber: (showPaymentMethodField && paymentMethod === 'Chèque') ? checkNumber : undefined,
-            bankName: (showPaymentMethodField && paymentMethod === 'Chèque') ? bankName : undefined,
+            checkNumber: (showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet')) ? checkNumber : undefined,
+            bankName: (showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet')) ? bankName : undefined,
             notes, 
             lineItems: updatedLineItems,
             status: orderToEdit ? orderToEdit.status : PurchaseOrderStatus.Draft,
@@ -364,7 +369,7 @@ const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> = ({ isO
                             <input 
                                 type="text" 
                                 value={documentId} 
-                                onChange={(e) => setDocumentId(e.target.value)} 
+                                onChange={(e) => { setDocumentId(e.target.value); setIsDocIdManuallyEdited(true); }} 
                                 required
                                 placeholder="BC-YYYY/XXXXX"
                                 className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12 font-mono"
@@ -379,7 +384,22 @@ const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> = ({ isO
                         </div>
                         <div className="space-y-1">
                             <label className="block text-sm font-bold text-slate-700 ml-1">{t('date')} *</label>
-                            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12"/>
+                            <input
+                                type="date"
+                                value={date}
+                                onChange={(e) => {
+                                    const newDate = e.target.value;
+                                    const prevYear = extractDocumentYear({ date });
+                                    setDate(newDate);
+                                    if (!orderToEdit && !isDocIdManuallyEdited && generateDocumentId && newDate) {
+                                        const newYear = extractDocumentYear({ date: newDate });
+                                        if (newYear !== prevYear) {
+                                            setDocumentId(generateDocumentId(newYear));
+                                        }
+                                    }
+                                }}
+                                className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12"
+                            />
                         </div>
 
                         <div className="space-y-1">
@@ -459,6 +479,7 @@ const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> = ({ isO
                                         <option value="">-- {t('select')} --</option>
                                         <option value="Virement">Virement</option>
                                         <option value="Chèque">Chèque</option>
+                                        <option value="Effet">Effet</option>
                                         <option value="Espèces">Espèces</option>
                                         <option value="Carte Bancaire">Carte Bancaire</option>
                                     </select>
@@ -483,10 +504,10 @@ const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> = ({ isO
                             </div>
                         )}
 
-                        {showPaymentMethodField && paymentMethod === 'Chèque' && (
+                        {showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet') && (
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:col-span-2 p-4 bg-emerald-50/50 rounded-2xl border border-emerald-100 animate-in fade-in slide-in-from-top-2 duration-200">
                                 <div className="space-y-1">
-                                    <label className="block text-sm font-bold text-emerald-700 ml-1">Numéro de chèque</label>
+                                    <label className="block text-sm font-bold text-emerald-700 ml-1">{paymentMethod === 'Effet' ? "Numéro d'effet" : 'Numéro de chèque'}</label>
                                     <input 
                                         type="text" 
                                         value={checkNumber} 

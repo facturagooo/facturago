@@ -5,6 +5,7 @@ import { Client, Product, CreditNote, LineItem, CreditNoteStatus, CompanySetting
 import { useLanguage } from '../contexts/LanguageContext';
 import { parseDecimalInput, formatDecimalForInput } from '../services/currencyService';
 import SearchableProductSelect from './SearchableProductSelect';
+import { extractDocumentYear } from '../utils/yearHelper';
 
 interface CreateCreditNoteModalProps {
     isOpen: boolean;
@@ -14,7 +15,7 @@ interface CreateCreditNoteModalProps {
     products: Product[];
     creditNoteToEdit?: CreditNote | null;
     companySettings?: CompanySettings | null;
-    generateDocumentId?: () => string;
+    generateDocumentId?: (targetYear?: number) => string;
 }
 
 const CreateCreditNoteModal: React.FC<CreateCreditNoteModalProps> = ({ isOpen, onClose, onSave, clients, products, creditNoteToEdit, companySettings, generateDocumentId }) => {
@@ -29,6 +30,7 @@ const CreateCreditNoteModal: React.FC<CreateCreditNoteModalProps> = ({ isOpen, o
 
     const [clientId, setClientId] = useState('');
     const [documentId, setDocumentId] = useState('');
+    const [isDocIdManuallyEdited, setIsDocIdManuallyEdited] = useState(false);
     const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
     const [reason, setReason] = useState('');
     const [paymentMethod, setPaymentMethod] = useState('');
@@ -72,6 +74,7 @@ const CreateCreditNoteModal: React.FC<CreateCreditNoteModalProps> = ({ isOpen, o
             if (creditNoteToEdit) {
                 setClientId(creditNoteToEdit.clientId);
                 setDocumentId(creditNoteToEdit.documentId || '');
+                setIsDocIdManuallyEdited(true);
                 setDate(creditNoteToEdit.date);
                 
                 const initialReason = creditNoteToEdit.subject || creditNoteToEdit.lineItems[0]?.subject || '';
@@ -99,9 +102,11 @@ const CreateCreditNoteModal: React.FC<CreateCreditNoteModalProps> = ({ isOpen, o
                 setDiscountType(creditNoteToEdit.discountType || 'percentage');
                 setDiscountValue(creditNoteToEdit.discountValue ? formatDecimalForInput(creditNoteToEdit.discountValue, language) : '');
             } else {
+                const todayStr = new Date().toISOString().split('T')[0];
                 setClientId('');
-                setDocumentId(generateDocumentId ? generateDocumentId() : '');
-                setDate(new Date().toISOString().split('T')[0]);
+                setIsDocIdManuallyEdited(false);
+                setDocumentId(generateDocumentId ? generateDocumentId(extractDocumentYear({ date: todayStr })) : '');
+                setDate(todayStr);
                 setReason('');
                 setShowSubjectField(false);
                 setPaymentMethod('');
@@ -256,8 +261,8 @@ const CreateCreditNoteModal: React.FC<CreateCreditNoteModalProps> = ({ isOpen, o
                 subject: showSubjectField ? reason : undefined,
                 notes,
                 paymentMethod: showPaymentMethodField ? paymentMethod : undefined,
-                checkNumber: (showPaymentMethodField && paymentMethod === 'Chèque') ? checkNumber : undefined,
-                bankName: (showPaymentMethodField && paymentMethod === 'Chèque') ? bankName : undefined
+                checkNumber: (showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet')) ? checkNumber : undefined,
+                bankName: (showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet')) ? bankName : undefined
             };
         }
 
@@ -266,8 +271,8 @@ const CreateCreditNoteModal: React.FC<CreateCreditNoteModalProps> = ({ isOpen, o
             clientId, clientName: clientNameDisplay, date, 
             subject: showSubjectField ? reason : undefined, 
             paymentMethod: showPaymentMethodField ? paymentMethod : undefined, 
-            checkNumber: (showPaymentMethodField && paymentMethod === 'Chèque') ? checkNumber : undefined,
-            bankName: (showPaymentMethodField && paymentMethod === 'Chèque') ? bankName : undefined,
+            checkNumber: (showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet')) ? checkNumber : undefined,
+            bankName: (showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet')) ? bankName : undefined,
             notes, 
             lineItems: updatedLineItems,
             status: creditNoteToEdit ? creditNoteToEdit.status : CreditNoteStatus.Draft,
@@ -311,7 +316,7 @@ const CreateCreditNoteModal: React.FC<CreateCreditNoteModalProps> = ({ isOpen, o
                             <input 
                                 type="text" 
                                 value={documentId} 
-                                onChange={(e) => setDocumentId(e.target.value)} 
+                                onChange={(e) => { setDocumentId(e.target.value); setIsDocIdManuallyEdited(true); }} 
                                 required
                                 placeholder="AV-YYYY/XXXXX"
                                 className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12 font-mono"
@@ -326,7 +331,22 @@ const CreateCreditNoteModal: React.FC<CreateCreditNoteModalProps> = ({ isOpen, o
                         </div>
                         <div className="space-y-1">
                             <label className="block text-sm font-bold text-slate-700 ml-1">{t('date')} *</label>
-                            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12"/>
+                            <input
+                                type="date"
+                                value={date}
+                                onChange={(e) => {
+                                    const newDate = e.target.value;
+                                    const prevYear = extractDocumentYear({ date });
+                                    setDate(newDate);
+                                    if (!creditNoteToEdit && !isDocIdManuallyEdited && generateDocumentId && newDate) {
+                                        const newYear = extractDocumentYear({ date: newDate });
+                                        if (newYear !== prevYear) {
+                                            setDocumentId(generateDocumentId(newYear));
+                                        }
+                                    }
+                                }}
+                                className="block w-full rounded-xl border-slate-200 bg-slate-50 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-12"
+                            />
                         </div>
                         
                         {showSubjectField ? (
@@ -363,6 +383,7 @@ const CreateCreditNoteModal: React.FC<CreateCreditNoteModalProps> = ({ isOpen, o
                                         <option value="">-- {t('select')} --</option>
                                         <option value="Virement">Virement</option>
                                         <option value="Chèque">Chèque</option>
+                                        <option value="Effet">Effet</option>
                                         <option value="Espèces">Espèces</option>
                                         <option value="Carte Bancaire">Carte Bancaire</option>
                                     </select>
@@ -387,10 +408,10 @@ const CreateCreditNoteModal: React.FC<CreateCreditNoteModalProps> = ({ isOpen, o
                             </div>
                         )}
 
-                        {showPaymentMethodField && paymentMethod === 'Chèque' && (
+                        {showPaymentMethodField && (paymentMethod === 'Chèque' || paymentMethod === 'Effet') && (
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:col-span-2 p-4 bg-emerald-50/50 rounded-2xl border border-emerald-100 animate-in fade-in slide-in-from-top-2 duration-200">
                                 <div className="space-y-1">
-                                    <label className="block text-sm font-bold text-emerald-700 ml-1">Numéro de chèque</label>
+                                    <label className="block text-sm font-bold text-emerald-700 ml-1">{paymentMethod === 'Effet' ? "Numéro d'effet" : 'Numéro de chèque'}</label>
                                     <input 
                                         type="text" 
                                         value={checkNumber} 

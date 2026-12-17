@@ -1,8 +1,14 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { registerSW } from 'virtual:pwa-register';
 import './index.css';
 import App from './App';
 import ErrorBoundary from './src/components/ErrorBoundary';
+
+// Register PWA service worker only in production; in dev mode clean up any lingering dev SW/caches
+// so Vite dev preview never serves stale/blank pages.
+// index.tsx cleaned up
+
 
 window.addEventListener('unhandledrejection', (event) => {
   const msg = event.reason?.message || (typeof event.reason === 'string' ? event.reason : '') || '';

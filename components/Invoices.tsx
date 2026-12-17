@@ -12,6 +12,8 @@ import { generatePDF, printDocument } from '../services/pdfService';
 import { useLanguage } from '../contexts/LanguageContext';
 import { shareDocument } from '../services/shareService';
 import DocumentPreviewModal from './DocumentPreviewModal';
+import { extractDocumentYear, groupItemsByYear } from '../utils/yearHelper';
+import { YearFolderGrid, YearFolderHeaderBar } from './YearFolderView';
 
 const statusColors: { [key in InvoiceStatus]: string } = {
     [InvoiceStatus.Paid]: 'bg-green-100 text-green-700',
@@ -24,7 +26,7 @@ const statusColors: { [key in InvoiceStatus]: string } = {
 interface InvoicesProps {
     invoices: Invoice[];
     onUpdateInvoiceStatus: (invoiceId: string, newStatus: InvoiceStatus) => void;
-    onAddPayment: (payment: Omit<Payment, 'id'>) => void;
+    onAddPayment: (payment: Omit<Payment, 'id'> | Omit<Payment, 'id'>[]) => void | Promise<void>;
     onCreateInvoice?: (invoice: any) => Promise<any> | void;
     onUpdateInvoice?: (invoice: any, id: string) => Promise<any> | void;
     onDeleteInvoice?: (id: string) => Promise<void> | void;
@@ -32,7 +34,7 @@ interface InvoicesProps {
     clients?: Client[];
     products?: Product[];
     companySettings?: CompanySettings | null;
-    generateDocumentId?: () => string;
+    generateDocumentId?: (targetYear?: number) => string;
 }
 
 const Invoices: React.FC<InvoicesProps> = ({ invoices, onUpdateInvoiceStatus, onAddPayment, onCreateInvoice, onUpdateInvoice, onDeleteInvoice, onCreateCreditNote, clients = [], products = [], companySettings, generateDocumentId }) => {
@@ -40,19 +42,34 @@ const Invoices: React.FC<InvoicesProps> = ({ invoices, onUpdateInvoiceStatus, on
     const location = useLocation();
     const [selectedInvoiceForPayment, setSelectedInvoiceForPayment] = useState<Invoice | null>(null);
     const [invoiceToEdit, setInvoiceToEdit] = useState<Invoice | null>(null);
-    const [paymentAmount, setPaymentAmount] = useState<number>(0);
-    const [paymentMethod, setPaymentMethod] = useState<'Virement' | 'Chèque' | 'Espèces' | 'Carte Bancaire'>('Virement');
-    const [checkNumber, setCheckNumber] = useState('');
-    const [bankName, setBankName] = useState('');
+    const [paymentLines, setPaymentLines] = useState<Array<{
+        id: string;
+        amount: number;
+        method: 'Virement' | 'Chèque' | 'Effet' | 'Espèces' | 'Carte Bancaire';
+        reference: string;
+        bankName: string;
+        date: string;
+    }>>([]);
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
     const [prefilledPO, setPrefilledPO] = useState<string | undefined>(undefined);
     const [prefilledOrder, setPrefilledOrder] = useState<PurchaseOrder | undefined>(undefined);
     const [downloadingId, setDownloadingId] = useState<string | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
     const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+    const groupByYear = Boolean(companySettings?.groupDocumentsByYear);
+    const [selectedYear, setSelectedYear] = useState<number | null>(null);
 
     useEffect(() => {
-        if (location.state && (location.state as any).prefilledOrder) {
+        if (!groupByYear) {
+            setSelectedYear(null);
+        }
+    }, [groupByYear]);
+
+    useEffect(() => {
+        if (location.state && (location.state as any).year) {
+            setSelectedYear(Number((location.state as any).year));
+            window.history.replaceState({}, document.title);
+        } else if (location.state && (location.state as any).prefilledOrder) {
             setPrefilledOrder((location.state as any).prefilledOrder);
             setIsCreateModalOpen(true);
             window.history.replaceState({}, document.title);
@@ -71,10 +88,23 @@ const Invoices: React.FC<InvoicesProps> = ({ invoices, onUpdateInvoiceStatus, on
         return () => window.removeEventListener('resize', handleResize);
     }, []);
 
+    const yearGroups = useMemo(
+        () => groupItemsByYear(invoices, (inv) => inv.amount || 0),
+        [invoices]
+    );
+    const showFolderGrid = groupByYear && selectedYear === null && searchTerm.trim() === '';
+
     // Pagination State
     const [currentPage, setCurrentPage] = useState(1);
     const itemsPerPage = 10;
-    const filteredInvoices = invoices.filter(invoice => {
+    const yearScopedInvoices = useMemo(() => {
+        if (groupByYear && selectedYear !== null) {
+            return invoices.filter(inv => extractDocumentYear(inv) === selectedYear);
+        }
+        return invoices;
+    }, [invoices, groupByYear, selectedYear]);
+
+    const filteredInvoices = yearScopedInvoices.filter(invoice => {
         const term = searchTerm.toLowerCase();
         const ref = (invoice.reference || invoice.lineItems?.[0]?.reference || '').toLowerCase();
         const po = (invoice.purchaseOrderNumber || invoice.lineItems?.[0]?.purchaseOrderNumber || '').toLowerCase();
@@ -121,7 +151,7 @@ const Invoices: React.FC<InvoicesProps> = ({ invoices, onUpdateInvoiceStatus, on
     // Reset page if search results or data change
     useEffect(() => {
         setCurrentPage(1);
-    }, [invoices.length, searchTerm, itemsPerPage]);
+    }, [invoices.length, searchTerm, itemsPerPage, selectedYear]);
 
     // Delete Modal State
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
@@ -185,7 +215,17 @@ const Invoices: React.FC<InvoicesProps> = ({ invoices, onUpdateInvoiceStatus, on
 
     const openPaymentModal = (invoice: Invoice) => {
         setSelectedInvoiceForPayment(invoice);
-        setPaymentAmount(invoice.amount - (invoice.amountPaid || 0));
+        const remaining = Math.max(0, Number((invoice.amount - (invoice.amountPaid || 0)).toFixed(2)));
+        const validMethods = ['Virement', 'Chèque', 'Effet', 'Espèces', 'Carte Bancaire'];
+        const defaultMethod = (invoice.paymentMethod && validMethods.includes(invoice.paymentMethod) ? invoice.paymentMethod : 'Virement') as 'Virement' | 'Chèque' | 'Effet' | 'Espèces' | 'Carte Bancaire';
+        setPaymentLines([{
+            id: `pay-${Date.now()}`,
+            amount: remaining,
+            method: defaultMethod,
+            reference: '',
+            bankName: '',
+            date: new Date().toISOString().split('T')[0]
+        }]);
     };
 
     const handleEditClick = (invoice: Invoice) => {
@@ -215,23 +255,26 @@ const Invoices: React.FC<InvoicesProps> = ({ invoices, onUpdateInvoiceStatus, on
     const handlePaymentSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         if (!selectedInvoiceForPayment) return;
-        
-        onAddPayment({
+
+        const validLines = paymentLines.filter(line => Number(line.amount) > 0);
+        if (validLines.length === 0) return;
+
+        const paymentsToCreate: Omit<Payment, 'id'>[] = validLines.map(line => ({
             invoiceId: selectedInvoiceForPayment.id,
             invoiceNumber: selectedInvoiceForPayment.documentId || selectedInvoiceForPayment.id,
             clientId: selectedInvoiceForPayment.clientId,
             clientName: selectedInvoiceForPayment.clientName,
-            date: new Date().toISOString().split('T')[0],
-            amount: paymentAmount,
-            method: paymentMethod,
-            reference: paymentMethod === 'Chèque' ? checkNumber : undefined,
-            bankName: paymentMethod === 'Chèque' ? bankName : undefined,
+            date: line.date || new Date().toISOString().split('T')[0],
+            amount: Number(line.amount),
+            method: line.method,
+            reference: (line.method === 'Chèque' || line.method === 'Effet') ? (line.reference.trim() || undefined) : undefined,
+            bankName: (line.method === 'Chèque' || line.method === 'Effet') ? (line.bankName.trim() || undefined) : undefined,
             notes: undefined
-        });
-        
+        }));
+
+        onAddPayment(paymentsToCreate.length === 1 ? paymentsToCreate[0] : paymentsToCreate);
         setSelectedInvoiceForPayment(null);
-        setCheckNumber('');
-        setBankName('');
+        setPaymentLines([]);
     };
 
     const handleSaveInvoice = (invoiceData: any, id?: string) => {
@@ -332,75 +375,198 @@ const Invoices: React.FC<InvoicesProps> = ({ invoices, onUpdateInvoiceStatus, on
                 />
             )}
 
-            {selectedInvoiceForPayment && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
-                    <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md">
-                        <h3 className="text-lg font-bold mb-4">{t('paymentRecorded')}</h3>
-                        <p className="text-sm text-gray-500 mb-4">{t('invoices')} {selectedInvoiceForPayment.documentId || selectedInvoiceForPayment.id}</p>
-                        <form onSubmit={handlePaymentSubmit} className="space-y-4">
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700">{t('amount')}</label>
-                                <input 
-                                    type="number" 
-                                    step="0.01" 
-                                    max={selectedInvoiceForPayment.amount - (selectedInvoiceForPayment.amountPaid || 0)}
-                                    value={paymentAmount} 
-                                    onChange={e => setPaymentAmount(parseFloat(e.target.value))}
-                                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-emerald-500 focus:ring-emerald-500"
-                                />
-                                <p className="text-xs text-gray-500 mt-1">{t('remaining')} : {(selectedInvoiceForPayment.amount - (selectedInvoiceForPayment.amountPaid || 0)).toLocaleString('fr-FR', { style: 'currency', currency: companySettings?.defaultCurrencyCode || 'MAD' })}</p>
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700">{t('paymentMethod')}</label>
-                                <select 
-                                    value={paymentMethod} 
-                                    onChange={e => setPaymentMethod(e.target.value as any)}
-                                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-emerald-500 focus:ring-emerald-500"
-                                >
-                                    <option>Virement</option>
-                                    <option>Chèque</option>
-                                    <option>Espèces</option>
-                                    <option>Carte Bancaire</option>
-                                </select>
-                            </div>
-                            {paymentMethod === 'Chèque' && (
-                                <div className="grid grid-cols-2 gap-4 animate-in fade-in slide-in-from-top-2">
-                                    <div className="space-y-1.5">
-                                        <label className="block text-xs font-bold text-gray-700 uppercase ml-1">
-                                            {language === 'es' ? 'Nº de cheque' : (language === 'ar' ? 'رقم الشيك' : 'N° de chèque')}
-                                        </label>
-                                        <input 
-                                            type="text"
-                                            value={checkNumber}
-                                            onChange={(e) => setCheckNumber(e.target.value)}
-                                            className="block w-full rounded-xl border-gray-300 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-11"
-                                            placeholder="Ex: CH-12345"
-                                        />
-                                    </div>
-                                    <div className="space-y-1.5">
-                                        <label className="block text-xs font-bold text-gray-700 uppercase ml-1">
-                                            {language === 'es' ? 'Banco' : (language === 'ar' ? 'البنك' : 'Banque')}
-                                        </label>
-                                        <input 
-                                            type="text"
-                                            value={bankName}
-                                            onChange={(e) => setBankName(e.target.value)}
-                                            className="block w-full rounded-xl border-gray-300 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-11"
-                                            placeholder="Ex: BMCE, Attijari..."
-                                        />
-                                    </div>
-                                </div>
-                            )}
-                            <div className="flex justify-end gap-2 mt-4">
-                                <button type="button" onClick={() => setSelectedInvoiceForPayment(null)} className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-md hover:bg-gray-200">{t('cancel')}</button>
-                                <button type="submit" className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 rounded-md hover:bg-emerald-700">{t('confirm')}</button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
-            )}
+            {selectedInvoiceForPayment && (() => {
+                const currencyCode = companySettings?.defaultCurrencyCode || 'MAD';
+                const invoiceRemaining = Math.max(0, selectedInvoiceForPayment.amount - (selectedInvoiceForPayment.amountPaid || 0));
+                const totalEntered = paymentLines.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
+                const remainingAfter = Math.max(0, invoiceRemaining - totalEntered);
+                const isOverpaying = totalEntered > invoiceRemaining + 0.05;
 
-            <div className="overflow-hidden rounded-lg bg-white shadow-sm ring-1 ring-neutral-200">
+                const updatePaymentLine = (idx: number, patch: Partial<typeof paymentLines[number]>) => {
+                    setPaymentLines(prev => prev.map((line, i) => i === idx ? { ...line, ...patch } : line));
+                };
+
+                const addPaymentLine = () => {
+                    const last = paymentLines[paymentLines.length - 1];
+                    const suggestedRemaining = Math.max(0, Number((invoiceRemaining - totalEntered).toFixed(2)));
+                    setPaymentLines(prev => [
+                        ...prev,
+                        {
+                            id: `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                            amount: suggestedRemaining,
+                            method: last?.method || 'Chèque',
+                            reference: '',
+                            bankName: last?.bankName || '',
+                            date: new Date().toISOString().split('T')[0]
+                        }
+                    ]);
+                };
+
+                return (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+                        <div className="bg-white rounded-2xl shadow-xl p-6 w-full max-w-xl max-h-[90vh] flex flex-col">
+                            <div className="flex items-start justify-between gap-3 mb-3">
+                                <div>
+                                    <h3 className="text-lg font-bold text-slate-900">{t('paymentRecorded')}</h3>
+                                    <p className="text-sm text-gray-500">{t('invoices')} {selectedInvoiceForPayment.documentId || selectedInvoiceForPayment.id} • {selectedInvoiceForPayment.clientName}</p>
+                                </div>
+                                <span className="text-xs font-bold bg-red-50 text-red-700 border border-red-100 px-2.5 py-1 rounded-lg whitespace-nowrap">
+                                    {t('remaining')} : {invoiceRemaining.toLocaleString('fr-FR', { style: 'currency', currency: currencyCode })}
+                                </span>
+                            </div>
+
+                            <form onSubmit={handlePaymentSubmit} className="flex flex-col flex-1 min-h-0">
+                                <div className="space-y-3 overflow-y-auto pr-1 flex-1">
+                                    {paymentLines.map((line, idx) => (
+                                        <div key={line.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                                            <div className="flex items-center justify-between">
+                                                <span className="text-xs font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md">
+                                                    Règlement #{idx + 1}
+                                                </span>
+                                                {paymentLines.length > 1 && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setPaymentLines(prev => prev.filter((_, i) => i !== idx))}
+                                                        className="text-slate-400 hover:text-red-600 p-1 rounded-lg hover:bg-red-50 transition-colors"
+                                                        title="Supprimer"
+                                                    >
+                                                        <Trash2 size={15} />
+                                                    </button>
+                                                )}
+                                            </div>
+                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                                <div>
+                                                    <label className="block text-xs font-bold text-gray-700 mb-1">{t('amount')} ({currencyCode})</label>
+                                                    <input 
+                                                        type="number" 
+                                                        step="0.01"
+                                                        min="0"
+                                                        value={line.amount}
+                                                        onChange={e => updatePaymentLine(idx, { amount: parseFloat(e.target.value) || 0 })}
+                                                        className="block w-full rounded-xl border-gray-300 bg-white shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm font-bold h-10 px-3"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block text-xs font-bold text-gray-700 mb-1">{t('paymentMethod')}</label>
+                                                    <select 
+                                                        value={line.method}
+                                                        onChange={e => updatePaymentLine(idx, { method: e.target.value as any })}
+                                                        className="block w-full rounded-xl border-gray-300 bg-white shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-10 px-3"
+                                                    >
+                                                        <option value="Virement">Virement</option>
+                                                        <option value="Chèque">Chèque</option>
+                                                        <option value="Effet">Effet</option>
+                                                        <option value="Espèces">Espèces</option>
+                                                        <option value="Carte Bancaire">Carte Bancaire</option>
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label className="block text-xs font-bold text-gray-700 mb-1">Date / Échéance</label>
+                                                    <input
+                                                        type="date"
+                                                        value={line.date}
+                                                        onChange={e => updatePaymentLine(idx, { date: e.target.value })}
+                                                        className="block w-full rounded-xl border-gray-300 bg-white shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-10 px-3"
+                                                    />
+                                                </div>
+                                            </div>
+                                            {(line.method === 'Chèque' || line.method === 'Effet') && (
+                                                <div className="grid grid-cols-2 gap-3 animate-in fade-in slide-in-from-top-1">
+                                                    <div>
+                                                        <label className="block text-[11px] font-bold text-emerald-700 mb-1">
+                                                            {line.method === 'Effet'
+                                                                ? (language === 'es' ? 'Nº de pagaré' : (language === 'ar' ? 'رقم الكمبيالة' : "N° d'effet"))
+                                                                : (language === 'es' ? 'Nº de cheque' : (language === 'ar' ? 'رقم الشيك' : 'N° de chèque'))}
+                                                        </label>
+                                                        <input 
+                                                            type="text"
+                                                            value={line.reference}
+                                                            onChange={(e) => updatePaymentLine(idx, { reference: e.target.value })}
+                                                            className="block w-full rounded-xl border-emerald-200 bg-white shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-10 px-3"
+                                                            placeholder="Ex: CH-12345"
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-[11px] font-bold text-emerald-700 mb-1">
+                                                            {language === 'es' ? 'Banco' : (language === 'ar' ? 'البنك' : 'Banque')}
+                                                        </label>
+                                                        <input 
+                                                            type="text"
+                                                            value={line.bankName}
+                                                            onChange={(e) => updatePaymentLine(idx, { bankName: e.target.value })}
+                                                            className="block w-full rounded-xl border-emerald-200 bg-white shadow-sm focus:border-emerald-500 focus:ring-emerald-500 text-sm h-10 px-3"
+                                                            placeholder="Ex: BMCE, Attijari..."
+                                                        />
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+                                    ))}
+
+                                    <button
+                                        type="button"
+                                        onClick={addPaymentLine}
+                                        className="w-full py-2.5 px-4 rounded-xl border-2 border-dashed border-emerald-200 bg-emerald-50/40 hover:bg-emerald-50 text-emerald-700 font-bold text-xs flex items-center justify-center gap-1.5 transition-all"
+                                    >
+                                        <Plus size={15} />
+                                        Ajouter un autre chèque / effet / règlement
+                                    </button>
+                                </div>
+
+                                <div className="mt-4 pt-3 border-t border-slate-200 space-y-2">
+                                    <div className="flex justify-between text-xs font-bold">
+                                        <span className="text-slate-500">Total des règlements saisis ({paymentLines.length})</span>
+                                        <span className={isOverpaying ? 'text-red-600' : 'text-emerald-700'}>
+                                            {totalEntered.toLocaleString('fr-FR', { style: 'currency', currency: currencyCode })}
+                                        </span>
+                                    </div>
+                                    <div className="flex justify-between text-xs font-bold">
+                                        <span className="text-slate-500">Reste à payer après règlement</span>
+                                        <span className={remainingAfter > 0 ? 'text-orange-600' : 'text-emerald-600'}>
+                                            {remainingAfter.toLocaleString('fr-FR', { style: 'currency', currency: currencyCode })}
+                                        </span>
+                                    </div>
+                                    {isOverpaying && (
+                                        <p className="text-xs text-red-600 font-medium">Le total saisi dépasse le montant restant dû.</p>
+                                    )}
+                                </div>
+
+                                <div className="flex justify-end gap-2 mt-4">
+                                    <button type="button" onClick={() => setSelectedInvoiceForPayment(null)} className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-xl hover:bg-gray-200">{t('cancel')}</button>
+                                    <button type="submit" disabled={totalEntered <= 0 || isOverpaying} className="px-5 py-2 text-sm font-bold text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 disabled:opacity-50">{t('confirm')}</button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                );
+            })()}
+
+            {showFolderGrid ? (
+                <YearFolderGrid
+                    groups={yearGroups}
+                    onSelectYear={(yr) => setSelectedYear(yr)}
+                    itemLabelPlural={t('invoices').toLowerCase()}
+                    itemLabelSingular={t('invoice').toLowerCase()}
+                    currencyCode={companySettings?.defaultCurrencyCode || 'MAD'}
+                    searchTerm={searchTerm}
+                    onSearchChange={setSearchTerm}
+                />
+            ) : (
+                <>
+                    {groupByYear && selectedYear !== null && (
+                        <YearFolderHeaderBar
+                            selectedYear={selectedYear}
+                            availableYears={yearGroups.map(g => g.year)}
+                            onBack={() => { setSelectedYear(null); setSearchTerm(''); }}
+                            onChangeYear={(yr) => setSelectedYear(yr)}
+                            documentCount={yearScopedInvoices.length}
+                            itemLabelPlural={t('invoices').toLowerCase()}
+                            itemLabelSingular={t('invoice').toLowerCase()}
+                            totalAmount={yearScopedInvoices.reduce((acc, inv) => acc + (inv.amount || 0), 0)}
+                            currencyCode={companySettings?.defaultCurrencyCode || 'MAD'}
+                        />
+                    )}
+                    <div className="overflow-hidden rounded-lg bg-white shadow-sm ring-1 ring-neutral-200">
                 <div className="p-4 border-b border-neutral-200">
                      <div className="relative">
                         <div className="pointer-events-none absolute inset-y-0 flex items-center pl-3 rtl:right-0 rtl:pr-3">
@@ -596,6 +762,8 @@ const Invoices: React.FC<InvoicesProps> = ({ invoices, onUpdateInvoiceStatus, on
                     </div>
                 )}
             </div>
+                </>
+            )}
 
             {/* Menu Dropdown via Portal */}
             {activeMenuId && activeInvoice && menuPosition && createPortal(

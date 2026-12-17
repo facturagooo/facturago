@@ -86,6 +86,15 @@ export enum PurchaseOrderStatus {
     Cancelled = 'Annulé'
 }
 
+export interface PaymentDetailItem {
+  id?: string;
+  method: 'Virement' | 'Chèque' | 'Effet' | 'Espèces' | 'Carte Bancaire' | string;
+  number?: string;
+  bankName?: string;
+  amount?: number;
+  dueDate?: string;
+}
+
 export interface LineItem {
   id: string;
   productId: string | null;
@@ -108,6 +117,7 @@ export interface LineItem {
   paymentMethod?: string;
   checkNumber?: string;
   bankName?: string;
+  paymentDetails?: PaymentDetailItem[];
   notes?: string;
   purchaseOrderNumber?: string;
   dueDate?: string;
@@ -129,6 +139,7 @@ export interface Quote {
     paymentMethod?: string;
     checkNumber?: string;
     bankName?: string;
+    paymentDetails?: PaymentDetailItem[];
     reference?: string;
     purchaseOrderNumber?: string;
     showDimensions?: boolean;
@@ -152,6 +163,7 @@ export interface PurchaseOrder {
     paymentMethod?: string;
     checkNumber?: string;
     bankName?: string;
+    paymentDetails?: PaymentDetailItem[];
     reference?: string;
     lineItems: LineItem[];
     subTotal: number;
@@ -181,6 +193,7 @@ export interface Invoice {
     paymentMethod?: string;
     checkNumber?: string;
     bankName?: string;
+    paymentDetails?: PaymentDetailItem[];
     reference?: string;
     purchaseOrderNumber?: string;
     showDimensions?: boolean;
@@ -205,6 +218,7 @@ export interface CreditNote {
     paymentMethod?: string;
     checkNumber?: string;
     bankName?: string;
+    paymentDetails?: PaymentDetailItem[];
     reference?: string;
     showDimensions?: boolean;
     lineItems: LineItem[];
@@ -223,7 +237,7 @@ export interface Payment {
     clientName: string;
     date: string;
     amount: number;
-    method: 'Virement' | 'Chèque' | 'Espèces' | 'Carte Bancaire';
+    method: 'Virement' | 'Chèque' | 'Effet' | 'Espèces' | 'Carte Bancaire';
     reference?: string; // Check number, transaction ID
     bankName?: string;
     notes?: string;
@@ -262,6 +276,7 @@ export interface DeliveryNote {
     paymentMethod?: string;
     checkNumber?: string;
     bankName?: string;
+    paymentDetails?: PaymentDetailItem[];
     reference?: string;
     purchaseOrderNumber?: string;
     showDimensions?: boolean;
@@ -343,6 +358,7 @@ export interface CompanySettings {
     showExpiryDate?: boolean;
     showUnitInPDF?: boolean;
     defaultTva?: number;
+    groupDocumentsByYear?: boolean;
 }
 
 export interface Employee {

@@ -1,7 +1,7 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import Header from './Header';
 import { Truck, FileText, Plus, Pencil, Download, Trash2, CheckCircle, AlertCircle, Clock, Loader2, FileCheck, MoreVertical, Printer, ChevronLeft, ChevronRight, Search, MessageSquare } from 'lucide-react';
 import { DeliveryNote, Invoice, Client, Product, CompanySettings, Payment } from '../types';
@@ -12,6 +12,8 @@ import { generatePDF, printDocument } from '../services/pdfService';
 import { useLanguage } from '../contexts/LanguageContext';
 import { shareDocument } from '../services/shareService';
 import DocumentPreviewModal from './DocumentPreviewModal';
+import { extractDocumentYear, groupItemsByYear } from '../utils/yearHelper';
+import { YearFolderGrid, YearFolderHeaderBar } from './YearFolderView';
 
 interface DeliveryNotesProps {
     deliveryNotes: DeliveryNote[];
@@ -24,7 +26,7 @@ interface DeliveryNotesProps {
     clients?: Client[];
     products?: Product[];
     companySettings?: CompanySettings | null;
-    generateDocumentId?: () => string;
+    generateDocumentId?: (targetYear?: number) => string;
 }
 
 const DeliveryNotes: React.FC<DeliveryNotesProps> = ({ 
@@ -41,12 +43,26 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
     generateDocumentId
 }) => {
     const navigate = useNavigate();
+    const location = useLocation();
     const { t, isRTL, language } = useLanguage();
     const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
     const [convertingId, setConvertingId] = useState<string | null>(null);
     const [downloadingId, setDownloadingId] = useState<string | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
+    const groupByYear = Boolean(companySettings?.groupDocumentsByYear);
+    const [selectedYear, setSelectedYear] = useState<number | null>(null);
+
+    useEffect(() => {
+        if (!groupByYear) setSelectedYear(null);
+    }, [groupByYear]);
+
+    useEffect(() => {
+        if (location.state && (location.state as any).year) {
+            setSelectedYear(Number((location.state as any).year));
+            window.history.replaceState({}, document.title);
+        }
+    }, [location]);
 
     // Responsive items per page
     const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
@@ -56,10 +72,23 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
         return () => window.removeEventListener('resize', handleResize);
     }, []);
 
+    const yearGroups = useMemo(
+        () => groupItemsByYear(deliveryNotes, (n) => n.totalAmount || 0),
+        [deliveryNotes]
+    );
+    const showFolderGrid = groupByYear && selectedYear === null && searchTerm.trim() === '';
+
     // Pagination State
     const [currentPage, setCurrentPage] = useState(1);
     const itemsPerPage = 10;
-    const filteredNotes = deliveryNotes.filter(note => {
+    const yearScopedNotes = useMemo(() => {
+        if (groupByYear && selectedYear !== null) {
+            return deliveryNotes.filter(n => extractDocumentYear(n) === selectedYear);
+        }
+        return deliveryNotes;
+    }, [deliveryNotes, groupByYear, selectedYear]);
+
+    const filteredNotes = yearScopedNotes.filter(note => {
         const term = searchTerm.toLowerCase();
         return (
             (note.documentId || note.id).toLowerCase().includes(term) ||
@@ -102,7 +131,7 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [deliveryNotes.length, searchTerm, itemsPerPage]);
+    }, [deliveryNotes.length, searchTerm, itemsPerPage, selectedYear]);
     
     const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
     const [menuPosition, setMenuPosition] = useState<{top: number, left: number, transformOrigin: string} | null>(null);
@@ -379,7 +408,32 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
                 </div>
             )}
 
-            <div className="rounded-lg bg-white shadow-sm ring-1 ring-neutral-200 overflow-hidden">
+            {showFolderGrid ? (
+                <YearFolderGrid
+                    groups={yearGroups}
+                    onSelectYear={(yr) => setSelectedYear(yr)}
+                    itemLabelPlural={t('deliveryNotes').toLowerCase()}
+                    itemLabelSingular={t('deliveryNotes').toLowerCase()}
+                    currencyCode={companySettings?.defaultCurrencyCode || 'MAD'}
+                    searchTerm={searchTerm}
+                    onSearchChange={setSearchTerm}
+                />
+            ) : (
+                <>
+                    {groupByYear && selectedYear !== null && (
+                        <YearFolderHeaderBar
+                            selectedYear={selectedYear}
+                            availableYears={yearGroups.map(g => g.year)}
+                            onBack={() => { setSelectedYear(null); setSearchTerm(''); }}
+                            onChangeYear={(yr) => setSelectedYear(yr)}
+                            documentCount={yearScopedNotes.length}
+                            itemLabelPlural={t('deliveryNotes').toLowerCase()}
+                            itemLabelSingular={t('deliveryNotes').toLowerCase()}
+                            totalAmount={yearScopedNotes.reduce((acc, n) => acc + (n.totalAmount || 0), 0)}
+                            currencyCode={companySettings?.defaultCurrencyCode || 'MAD'}
+                        />
+                    )}
+                    <div className="rounded-lg bg-white shadow-sm ring-1 ring-neutral-200 overflow-hidden">
                 <div className="p-4 border-b border-neutral-200">
                      <div className="relative">
                         <div className="pointer-events-none absolute inset-y-0 flex items-center pl-3 rtl:right-0 rtl:pr-3">
@@ -571,6 +625,8 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
                     </div>
                 )}
             </div>
+                </>
+            )}
 
             {activeMenuId && activeNote && menuPosition && createPortal(
                 <div 
