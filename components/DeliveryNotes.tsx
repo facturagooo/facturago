@@ -3,7 +3,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useLocation } from 'react-router-dom';
 import Header from './Header';
-import { Truck, FileText, Plus, Pencil, Download, Trash2, CheckCircle, AlertCircle, Clock, Loader2, FileCheck, MoreVertical, Printer, ChevronLeft, ChevronRight, Search, MessageSquare } from 'lucide-react';
+import { Truck, FileText, Plus, Pencil, Download, Trash2, CheckCircle, AlertCircle, Clock, Loader2, FileCheck, MoreVertical, Printer, ChevronLeft, ChevronRight, Search, MessageSquare, Layers, X } from 'lucide-react';
 import { DeliveryNote, Invoice, Client, Product, CompanySettings, Payment } from '../types';
 import CreateDeliveryNoteModal from './CreateDeliveryNoteModal';
 import ConfirmationModal from './ConfirmationModal';
@@ -22,7 +22,7 @@ interface DeliveryNotesProps {
     onCreateDeliveryNote: (note: Omit<DeliveryNote, 'id'>) => void;
     onUpdateDeliveryNote: (note: DeliveryNote) => void;
     onDeleteDeliveryNote: (id: string) => void;
-    onCreateInvoice?: (deliveryNoteId: string) => void;
+    onCreateInvoice?: (deliveryNoteId: string | string[]) => Promise<void> | void;
     clients?: Client[];
     products?: Product[];
     companySettings?: CompanySettings | null;
@@ -48,6 +48,8 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
     const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
     const [convertingId, setConvertingId] = useState<string | null>(null);
+    const [isConvertingBatch, setIsConvertingBatch] = useState(false);
+    const [selectedNoteIds, setSelectedNoteIds] = useState<string[]>([]);
     const [downloadingId, setDownloadingId] = useState<string | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
     const groupByYear = Boolean(companySettings?.groupDocumentsByYear);
@@ -56,6 +58,10 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
     useEffect(() => {
         if (!groupByYear) setSelectedYear(null);
     }, [groupByYear]);
+
+    useEffect(() => {
+        setSelectedNoteIds([]);
+    }, [selectedYear]);
 
     useEffect(() => {
         if (location.state && (location.state as any).year) {
@@ -296,6 +302,47 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
         }
     };
 
+    const selectedNotes = useMemo(
+        () => deliveryNotes.filter(n => selectedNoteIds.includes(n.id) && !n.invoiceId),
+        [deliveryNotes, selectedNoteIds]
+    );
+    const selectedClientId = selectedNotes.length > 0 ? selectedNotes[0].clientId : null;
+    const selectedClientName = selectedNotes.length > 0 ? selectedNotes[0].clientName : '';
+    const selectedTotalTTC = useMemo(
+        () => selectedNotes.reduce((sum, n) => sum + (n.totalAmount || 0), 0),
+        [selectedNotes]
+    );
+    const sameClientUnbilledNotes = useMemo(
+        () => selectedClientId ? filteredNotes.filter(n => !n.invoiceId && n.clientId === selectedClientId) : [],
+        [filteredNotes, selectedClientId]
+    );
+
+    const toggleNoteSelection = (note: DeliveryNote) => {
+        if (note.invoiceId) return;
+        if (selectedClientId && note.clientId !== selectedClientId) return;
+        setSelectedNoteIds(prev =>
+            prev.includes(note.id) ? prev.filter(id => id !== note.id) : [...prev, note.id]
+        );
+    };
+
+    const handleSelectAllForClient = () => {
+        if (!selectedClientId) return;
+        setSelectedNoteIds(sameClientUnbilledNotes.map(n => n.id));
+    };
+
+    const handleConvertSelectedToInvoice = async () => {
+        if (!onCreateInvoice || selectedNotes.length === 0 || isConvertingBatch) return;
+        setIsConvertingBatch(true);
+        try {
+            await onCreateInvoice(selectedNotes.map(n => n.id));
+            setSelectedNoteIds([]);
+        } catch (error) {
+            console.error("Erreur conversion groupée", error);
+        } finally {
+            setIsConvertingBatch(false);
+        }
+    };
+
     const getStatusDisplay = (note: DeliveryNote) => {
         if (note.invoiceId && note.invoiceId.length > 0) {
             return { label: t('statusBilled'), color: 'bg-purple-100 text-purple-800', icon: FileText };
@@ -433,9 +480,61 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
                             currencyCode={companySettings?.defaultCurrencyCode || 'MAD'}
                         />
                     )}
+                    {selectedNotes.length > 0 && (
+                        <div className={`mb-4 rounded-2xl border border-emerald-200 bg-emerald-50/90 backdrop-blur-sm p-3.5 sm:p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2 duration-200 ${isRTL ? 'sm:flex-row-reverse' : ''}`}>
+                            <div className={`flex flex-wrap items-center gap-2 sm:gap-3 ${isRTL ? 'flex-row-reverse text-right' : ''}`}>
+                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-600 text-white text-xs font-black shadow-xs">
+                                    <Layers size={14} />
+                                    {selectedNotes.length} BL sélectionné{selectedNotes.length > 1 ? 's' : ''}
+                                </span>
+                                <span className="text-sm font-bold text-slate-800">
+                                    {selectedClientName}
+                                </span>
+                                <span className="text-xs font-bold text-emerald-700 bg-white border border-emerald-200 px-2.5 py-1 rounded-lg">
+                                    Total : {selectedTotalTTC.toLocaleString('fr-FR', { style: 'currency', currency: companySettings?.defaultCurrencyCode || 'MAD' })}
+                                </span>
+                                {sameClientUnbilledNotes.length > selectedNotes.length && (
+                                    <button
+                                        type="button"
+                                        onClick={handleSelectAllForClient}
+                                        className="text-xs font-bold text-emerald-700 hover:text-emerald-900 underline underline-offset-2"
+                                    >
+                                        + Sélectionner tous les BL de ce client ({sameClientUnbilledNotes.length})
+                                    </button>
+                                )}
+                            </div>
+                            <div className={`flex items-center gap-2 ${isRTL ? 'flex-row-reverse' : ''}`}>
+                                <button
+                                    type="button"
+                                    onClick={() => setSelectedNoteIds([])}
+                                    disabled={isConvertingBatch}
+                                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 transition-all"
+                                >
+                                    <X size={14} />
+                                    Annuler
+                                </button>
+                                {onCreateInvoice && (
+                                    <button
+                                        type="button"
+                                        onClick={handleConvertSelectedToInvoice}
+                                        disabled={isConvertingBatch}
+                                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold shadow-sm transition-all active:scale-95 disabled:opacity-50"
+                                    >
+                                        {isConvertingBatch ? (
+                                            <Loader2 size={16} className="animate-spin" />
+                                        ) : (
+                                            <FileText size={16} />
+                                        )}
+                                        <span>{selectedNotes.length > 1 ? `Regrouper en 1 Facture (${selectedNotes.length})` : 'Convertir en Facture'}</span>
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
                     <div className="rounded-lg bg-white shadow-sm ring-1 ring-neutral-200 overflow-hidden">
-                <div className="p-4 border-b border-neutral-200">
-                     <div className="relative">
+                <div className="p-4 border-b border-neutral-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                     <div className="relative flex-1">
                         <div className="pointer-events-none absolute inset-y-0 flex items-center pl-3 rtl:right-0 rtl:pr-3">
                            <Search className="h-5 w-5 text-neutral-400" aria-hidden="true" />
                         </div>
@@ -447,12 +546,36 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
                            className={`block w-full rounded-lg border-neutral-300 py-2 text-neutral-900 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 sm:text-sm ${isRTL ? 'pr-10' : 'pl-10'}`}
                         />
                     </div>
+                    {selectedNotes.length === 0 && (
+                        <p className="text-xs text-slate-500 whitespace-nowrap">
+                            Astuce : cochez plusieurs BL d'un même client pour les facturer ensemble
+                        </p>
+                    )}
                 </div>
                 {/* Desktop Table View */}
                 <div className="hidden md:block overflow-x-auto">
                     <table className="min-w-full divide-y divide-neutral-200">
                         <thead className="bg-neutral-50">
                             <tr>
+                                <th scope="col" className="w-10 px-4 py-3 text-center">
+                                    {selectedClientId ? (
+                                        <input
+                                            type="checkbox"
+                                            checked={sameClientUnbilledNotes.length > 0 && sameClientUnbilledNotes.every(n => selectedNoteIds.includes(n.id))}
+                                            onChange={(e) => {
+                                                if (e.target.checked) {
+                                                    handleSelectAllForClient();
+                                                } else {
+                                                    setSelectedNoteIds([]);
+                                                }
+                                            }}
+                                            title={`Tout sélectionner pour ${selectedClientName}`}
+                                            className="h-4 w-4 rounded border-neutral-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                                        />
+                                    ) : (
+                                        <span className="sr-only">Sélection</span>
+                                    )}
+                                </th>
                                 <th scope="col" className={`px-6 py-3 text-xs font-semibold uppercase tracking-wider text-neutral-500 ${isRTL ? 'text-right' : 'text-left'}`}>{t('deliveryNoteNumber')}</th>
                                 <th scope="col" className={`px-6 py-3 text-xs font-semibold uppercase tracking-wider text-neutral-500 ${isRTL ? 'text-right' : 'text-left'}`}>{t('date')}</th>
                                 <th scope="col" className={`px-6 py-3 text-xs font-semibold uppercase tracking-wider text-neutral-500 ${isRTL ? 'text-right' : 'text-left'}`}>{t('client')}</th>
@@ -469,9 +592,28 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
                                     const StatusIcon = statusInfo.icon;
                                     const isUUID = (str: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
                                     const displayReference = note.invoiceId && !isUUID(note.invoiceId) ? `#${note.invoiceId}` : (note.invoiceId ? t('statusBilled') : t('statusManual'));
+                                    const isSelected = selectedNoteIds.includes(note.id);
+                                    const isDifferentClient = Boolean(selectedClientId && note.clientId !== selectedClientId);
+                                    const isDisabled = Boolean(note.invoiceId) || isDifferentClient;
 
                                     return (
-                                    <tr key={note.id} className="hover:bg-emerald-50/60 transition-colors duration-200">
+                                    <tr key={note.id} className={`transition-colors duration-200 ${isSelected ? 'bg-emerald-50/90' : 'hover:bg-emerald-50/60'}`}>
+                                        <td className="w-10 px-4 py-4 text-center" onClick={(e) => e.stopPropagation()}>
+                                            <input
+                                                type="checkbox"
+                                                checked={isSelected}
+                                                disabled={isDisabled}
+                                                onChange={() => toggleNoteSelection(note)}
+                                                title={
+                                                    note.invoiceId
+                                                        ? 'Ce bon de livraison est déjà facturé'
+                                                        : isDifferentClient
+                                                            ? `Sélectionnez uniquement des BL de ${selectedClientName}`
+                                                            : 'Sélectionner pour facturer'
+                                                }
+                                                className={`h-4 w-4 rounded border-neutral-300 text-emerald-600 focus:ring-emerald-500 ${isDisabled ? 'opacity-35 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            />
+                                        </td>
                                         <td className={`whitespace-nowrap px-6 py-4 text-sm font-medium text-emerald-600 ${isRTL ? 'text-right' : 'text-left'}`}>{note.documentId || note.id.slice(0, 8)}</td>
                                         <td className={`whitespace-nowrap px-6 py-4 text-sm text-neutral-500 ${isRTL ? 'text-right' : 'text-left'}`}>{new Date(note.date).toLocaleDateString()}</td>
                                         <td className={`whitespace-nowrap px-6 py-4 text-sm font-medium text-neutral-900 ${isRTL ? 'text-right' : 'text-left'}`}>{note.clientName}</td>
@@ -498,7 +640,7 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
                                 )})
                             ) : (
                                 <tr>
-                                    <td colSpan={7} className="text-center py-20 px-6">
+                                    <td colSpan={8} className="text-center py-20 px-6">
                                         <div className="flex flex-col items-center justify-center">
                                             <Truck className="h-12 w-12 text-slate-300 mb-4" />
                                             <h3 className="text-lg font-bold text-slate-800">{t('noDeliveryNotesFound')}</h3>
@@ -518,17 +660,29 @@ const DeliveryNotes: React.FC<DeliveryNotesProps> = ({
                             const StatusIcon = statusInfo.icon;
                             const isUUID = (str: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
                             const displayReference = note.invoiceId && !isUUID(note.invoiceId) ? `#${note.invoiceId}` : (note.invoiceId ? t('statusBilled') : t('statusManual'));
+                            const isSelected = selectedNoteIds.includes(note.id);
+                            const isDifferentClient = Boolean(selectedClientId && note.clientId !== selectedClientId);
+                            const isDisabled = Boolean(note.invoiceId) || isDifferentClient;
 
                             return (
-                                <div key={note.id} className="p-4 hover:bg-emerald-50/60 transition-colors duration-200">
+                                <div key={note.id} className={`p-4 transition-colors duration-200 ${isSelected ? 'bg-emerald-50/90' : 'hover:bg-emerald-50/60'}`}>
                                     <div className={`flex justify-between items-start mb-3 ${isRTL ? 'flex-row-reverse' : ''}`}>
-                                        <div>
-                                            <h4 className={`text-sm font-bold text-emerald-600 ${isRTL ? 'text-right' : 'text-left'}`}>
-                                                #{note.documentId || note.id.slice(0, 8)}
-                                            </h4>
-                                            <p className={`text-xs text-neutral-500 mt-0.5 ${isRTL ? 'text-right' : 'text-left'}`}>
-                                                {new Date(note.date).toLocaleDateString()}
-                                            </p>
+                                        <div className={`flex items-start gap-3 ${isRTL ? 'flex-row-reverse' : ''}`}>
+                                            <input
+                                                type="checkbox"
+                                                checked={isSelected}
+                                                disabled={isDisabled}
+                                                onChange={() => toggleNoteSelection(note)}
+                                                className={`mt-0.5 h-4 w-4 rounded border-neutral-300 text-emerald-600 focus:ring-emerald-500 ${isDisabled ? 'opacity-35 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            />
+                                            <div>
+                                                <h4 className={`text-sm font-bold text-emerald-600 ${isRTL ? 'text-right' : 'text-left'}`}>
+                                                    #{note.documentId || note.id.slice(0, 8)}
+                                                </h4>
+                                                <p className={`text-xs text-neutral-500 mt-0.5 ${isRTL ? 'text-right' : 'text-left'}`}>
+                                                    {new Date(note.date).toLocaleDateString()}
+                                                </p>
+                                            </div>
                                         </div>
                                         <button 
                                             onClick={(e) => toggleMenu(e, note.id)}

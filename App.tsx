@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { HashRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 import { Menu, X, Files } from 'lucide-react';
-import { Client, Product, Supplier, Quote, QuoteStatus, Invoice, InvoiceStatus, CompanySettings, Payment, StockMovement, DeliveryNote, PurchaseOrder, PurchaseOrderStatus, CreditNote, CreditNoteStatus, Expense, SalaryPayment, Employee, Attendance, LineItem } from './types';
+import { Client, Product, Supplier, Quote, QuoteStatus, Invoice, InvoiceStatus, CompanySettings, Payment, PaymentDetailItem, StockMovement, DeliveryNote, PurchaseOrder, PurchaseOrderStatus, CreditNote, CreditNoteStatus, Expense, SalaryPayment, Employee, Attendance, LineItem } from './types';
 import { dbService, initDB, getCurrentUserAndCompany, resetDBCache } from './db';
 import { supabase } from './supabaseClient';
 import { Session } from '@supabase/supabase-js';
@@ -1316,122 +1316,243 @@ const MainContent: React.FC = () => {
             alert("Erreur suppression BL: " + e.message);
         }
     };
-    const createInvoiceFromDeliveryNote = async (deliveryNoteId: string) => {
-        const note = deliveryNotes.find(n => n.id === deliveryNoteId);
-        if (!note) return;
+    const createInvoiceFromDeliveryNote = async (deliveryNoteIds: string | string[]) => {
+        const targetIds = Array.isArray(deliveryNoteIds) ? deliveryNoteIds : [deliveryNoteIds];
+        const notesToConvert = deliveryNotes
+            .filter(n => targetIds.includes(n.id) && !n.invoiceId)
+            .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.documentId || a.id).localeCompare(b.documentId || b.id));
+
+        if (notesToConvert.length === 0) return;
+
+        const firstNote = notesToConvert[0];
+        if (notesToConvert.some(n => n.clientId !== firstNote.clientId)) {
+            alert("Veuillez sélectionner uniquement des bons de livraison appartenant au même client.");
+            return;
+        }
+
         try {
             const invoiceDate = new Date().toISOString().split('T')[0];
             const documentId = generateDocumentId('invoice', invoices, undefined, extractDocumentYear({ date: invoiceDate }));
-            
-            // Calculate subTotal, VAT amount, and Total TTC from lineItems and their selected VAT rates
-            const calcMode = note.lineItems?.[0]?.calculationMode || 'standard';
-            const getLineMult = (item: LineItem) => {
-                if (calcMode === 'm2' || ((item.length || 0) > 1 && (item.height || 0) > 1)) return (item.length || 1) * (item.height || 1);
-                if (calcMode === 'ml' || ((item.length || 0) > 1)) return (item.length || 1);
-                if (calcMode === 'kg' || ((item.weight || 0) > 1)) return (item.weight || 1);
-                if (calcMode === 'days' || ((item.days || 0) > 1)) return (item.days || 1);
+
+            let totalSubTotal = 0;
+            let totalDiscountAmount = 0;
+            let totalVatAmount = 0;
+            let totalAmountPaid = 0;
+            const mergedLineItems: LineItem[] = [];
+            const mergedPaymentDetails: PaymentDetailItem[] = [];
+
+            const getLineMult = (item: LineItem, calcMode: string) => {
+                const mode = item.calculationMode || calcMode;
+                if (mode === 'm2' || ((item.length || 0) > 1 && (item.height || 0) > 1)) return (item.length || 1) * (item.height || 1);
+                if (mode === 'ml' || ((item.length || 0) > 1)) return (item.length || 1);
+                if (mode === 'kg' || ((item.weight || 0) > 1)) return (item.weight || 1);
+                if (mode === 'days' || ((item.days || 0) > 1)) return (item.days || 1);
                 return 1;
             };
 
-            const subTotal = (note.lineItems || []).reduce((acc, item) => acc + ((item.unitPrice || 0) * (item.quantity || 1) * getLineMult(item)), 0);
-            
-            let discountAmount = 0;
-            const doc = note as any;
-            if (doc.discountType && doc.discountValue && doc.discountValue > 0) {
-                if (doc.discountType === 'percentage') {
-                    discountAmount = subTotal * (doc.discountValue / 100);
-                } else {
-                    discountAmount = doc.discountValue;
+            notesToConvert.forEach((note, noteIdx) => {
+                const calcMode = note.lineItems?.[0]?.calculationMode || 'piece';
+                const noteSubTotal = (note.lineItems || []).reduce(
+                    (acc, item) => acc + ((item.unitPrice || 0) * (item.quantity || 1) * getLineMult(item, calcMode)),
+                    0
+                );
+
+                let noteDiscount = 0;
+                const noteDoc = note as any;
+                if (noteDoc.discountType && noteDoc.discountValue && noteDoc.discountValue > 0) {
+                    noteDiscount = noteDoc.discountType === 'percentage'
+                        ? noteSubTotal * (noteDoc.discountValue / 100)
+                        : noteDoc.discountValue;
                 }
-            }
-            const subTotalAfterDiscount = subTotal - discountAmount;
 
-            const vatAmount = (note.lineItems || []).reduce((acc, item) => {
-                const itemTotalHT = (item.unitPrice || 0) * (item.quantity || 1) * getLineMult(item);
-                const itemDiscount = subTotal > 0 ? (itemTotalHT / subTotal) * discountAmount : 0;
-                const itemBaseForVat = itemTotalHT - itemDiscount;
-                const vatRate = typeof item.vat === 'number' ? item.vat : (companySettings?.defaultTva ?? 20);
-                return acc + (itemBaseForVat * (vatRate / 100));
-            }, 0);
+                const noteVat = (note.lineItems || []).reduce((acc, item) => {
+                    const itemTotalHT = (item.unitPrice || 0) * (item.quantity || 1) * getLineMult(item, calcMode);
+                    const itemDiscount = noteSubTotal > 0 ? (itemTotalHT / noteSubTotal) * noteDiscount : 0;
+                    const itemBaseForVat = itemTotalHT - itemDiscount;
+                    const vatRate = typeof item.vat === 'number' ? item.vat : (companySettings?.defaultTva ?? 20);
+                    return acc + (itemBaseForVat * (vatRate / 100));
+                }, 0);
 
-            const calculatedTotalTTC = subTotalAfterDiscount + vatAmount;
-            const amountPaid = note.paymentAmount || 0;
+                totalSubTotal += noteSubTotal;
+                totalDiscountAmount += noteDiscount;
+                totalVatAmount += noteVat;
+                totalAmountPaid += (note.paymentAmount || 0);
+
+                (note.lineItems || []).forEach((item, itemIdx) => {
+                    const vatRate = typeof item.vat === 'number' ? item.vat : (companySettings?.defaultTva ?? 20);
+                    const resolvedCalcMode = item.calculationMode || (note.lineItems?.[0]?.calculationMode) || 'piece';
+                    // Clean document-level metadata from cloned line items so it only lives on mergedLineItems[0]
+                    const { subject: _s, paymentMethod: _pm, checkNumber: _cn, bankName: _bn, paymentDetails: _pd, notes: _n, purchaseOrderNumber: _po, dueDate: _dd, reference: _r, ...cleanItem } = item;
+                    mergedLineItems.push({
+                        ...cleanItem,
+                        id: notesToConvert.length > 1 ? `${item.id || 'item'}-${noteIdx}-${itemIdx}-${generateUUID().slice(0, 6)}` : item.id,
+                        calculationMode: resolvedCalcMode,
+                        vat: vatRate
+                    });
+                });
+
+                const existingNoteDetails = note.paymentDetails || note.lineItems?.[0]?.paymentDetails || [];
+                if (existingNoteDetails.length > 0) {
+                    mergedPaymentDetails.push(...existingNoteDetails);
+                } else if (note.paymentMethod) {
+                    mergedPaymentDetails.push({
+                        method: note.paymentMethod,
+                        number: note.checkNumber,
+                        bankName: note.bankName,
+                        amount: note.paymentAmount && note.paymentAmount > 0 ? note.paymentAmount : undefined,
+                        dueDate: note.paymentDate || undefined
+                    });
+                }
+            });
+
+            const calculatedTotalTTC = (totalSubTotal - totalDiscountAmount) + totalVatAmount;
 
             let invoiceStatus = InvoiceStatus.Pending;
-            if (amountPaid >= calculatedTotalTTC - 0.1 && calculatedTotalTTC > 0) {
+            if (totalAmountPaid >= calculatedTotalTTC - 0.1 && calculatedTotalTTC > 0) {
                 invoiceStatus = InvoiceStatus.Paid;
-            } else if (amountPaid > 0) {
+            } else if (totalAmountPaid > 0) {
                 invoiceStatus = InvoiceStatus.Partial;
             }
+
+            const blRefs = notesToConvert.map(n => n.documentId || n.id.slice(0, 8));
+            const uniqueSubjects = Array.from(new Set(notesToConvert.map(n => n.subject || n.lineItems?.[0]?.subject).filter(Boolean)));
+            const combinedSubject = notesToConvert.length === 1
+                ? (firstNote.subject || `Facture depuis BL ${blRefs[0]}`)
+                : (uniqueSubjects.length > 0
+                    ? `Facture groupée (BL : ${blRefs.join(', ')}) - ${uniqueSubjects.join(' / ')}`
+                    : `Facture groupée (BL : ${blRefs.join(', ')})`);
+
+            const combinedReference = Array.from(new Set(notesToConvert.map(n => n.reference || n.lineItems?.[0]?.reference).filter(Boolean))).join(', ') || undefined;
+            const combinedPO = Array.from(new Set(notesToConvert.map(n => n.purchaseOrderNumber || n.lineItems?.[0]?.purchaseOrderNumber).filter(Boolean))).join(', ') || undefined;
+            const combinedNotes = Array.from(new Set(notesToConvert.map(n => n.notes || n.lineItems?.[0]?.notes).filter(Boolean))).join('\n') || undefined;
+
+            const uniqueMethods = Array.from(new Set(mergedPaymentDetails.map(d => d.method).filter(Boolean)));
+            const combinedPaymentMethod = uniqueMethods.length > 1
+                ? uniqueMethods.join(' / ')
+                : (uniqueMethods[0] || firstNote.paymentMethod);
+            const combinedCheckNumber = mergedPaymentDetails.map(d => d.number).filter(Boolean).join(', ') || (notesToConvert.length === 1 ? firstNote.checkNumber : undefined);
+            const combinedBankName = Array.from(new Set(mergedPaymentDetails.map(d => d.bankName).filter(Boolean))).join(', ') || (notesToConvert.length === 1 ? firstNote.bankName : undefined);
+
+            let resolvedDiscountType: 'percentage' | 'fixed' | undefined;
+            let resolvedDiscountValue: number | undefined;
+            if (notesToConvert.length === 1) {
+                resolvedDiscountType = (firstNote as any).discountType;
+                resolvedDiscountValue = (firstNote as any).discountValue;
+            } else if (totalDiscountAmount > 0) {
+                resolvedDiscountType = 'fixed';
+                resolvedDiscountValue = totalDiscountAmount;
+            }
+
+            const invoiceDueDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
+            if (mergedLineItems.length > 0) {
+                mergedLineItems[0] = {
+                    ...mergedLineItems[0],
+                    subject: combinedSubject,
+                    reference: combinedReference,
+                    purchaseOrderNumber: combinedPO,
+                    dueDate: invoiceDueDate,
+                    notes: combinedNotes,
+                    paymentMethod: combinedPaymentMethod,
+                    checkNumber: combinedCheckNumber,
+                    bankName: combinedBankName,
+                    paymentDetails: mergedPaymentDetails.length > 0 ? mergedPaymentDetails : undefined
+                };
+            }
+
+            const latestPaymentDate = notesToConvert
+                .map(n => n.paymentDate || n.date)
+                .filter(Boolean)
+                .sort()
+                .pop();
 
             const newInvoiceData: Invoice = { 
                 id: generateUUID(), 
                 documentId: documentId, 
-                clientId: note.clientId, 
-                clientName: note.clientName, 
+                clientId: firstNote.clientId, 
+                clientName: firstNote.clientName, 
                 date: invoiceDate, 
-                dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], 
+                dueDate: invoiceDueDate, 
                 status: invoiceStatus, 
-                subject: note.subject ? note.subject : `Facture depuis BL ${note.documentId || note.id}`, 
-                reference: note.reference, 
-                purchaseOrderNumber: note.purchaseOrderNumber, 
-                lineItems: (note.lineItems || []).map(item => ({
-                    ...item,
-                    vat: typeof item.vat === 'number' ? item.vat : (companySettings?.defaultTva ?? 20)
-                })), 
-                subTotal: subTotal, 
-                vatAmount: vatAmount, 
+                subject: combinedSubject, 
+                reference: combinedReference, 
+                purchaseOrderNumber: combinedPO, 
+                notes: combinedNotes,
+                lineItems: mergedLineItems, 
+                subTotal: totalSubTotal, 
+                vatAmount: totalVatAmount, 
                 amount: calculatedTotalTTC, 
-                amountPaid: amountPaid,
-                discountType: doc.discountType,
-                discountValue: doc.discountValue,
-                paymentMethod: note.paymentMethod,
-                checkNumber: note.checkNumber,
-                bankName: note.bankName,
-                paymentDate: amountPaid > 0 ? (note.paymentDate || note.date) : undefined
+                amountPaid: totalAmountPaid,
+                discountType: resolvedDiscountType,
+                discountValue: resolvedDiscountValue,
+                paymentMethod: combinedPaymentMethod,
+                checkNumber: combinedCheckNumber,
+                bankName: combinedBankName,
+                paymentDetails: mergedPaymentDetails.length > 0 ? mergedPaymentDetails : undefined,
+                paymentDate: totalAmountPaid > 0 ? latestPaymentDate : undefined
             };
             
             await dbService.invoices.add(newInvoiceData);
             setInvoices(prev => [newInvoiceData, ...prev].sort((a, b) => (b.documentId || b.id).localeCompare(a.documentId || a.id)));
             
-            // Transfer existing payment records from BL to the new Invoice to prevent double-counting
-            const blPayments = payments.filter(p => p.invoiceId === note.id || p.invoiceId === note.documentId);
-            if (blPayments.length > 0) {
-                for (const p of blPayments) {
-                    const updatedP = {
-                        ...p,
-                        invoiceId: newInvoiceData.id,
-                        invoiceNumber: newInvoiceData.documentId || newInvoiceData.id
-                    };
-                    await dbService.payments.update(updatedP);
-                }
-                setPayments(prev => prev.map(p => (p.invoiceId === note.id || p.invoiceId === note.documentId) ? {
+            // Transfer existing payment records from each converted BL to the new Invoice to prevent double-counting
+            const convertedNoteKeys = new Set<string>();
+            notesToConvert.forEach(n => {
+                convertedNoteKeys.add(n.id);
+                if (n.documentId) convertedNoteKeys.add(n.documentId);
+            });
+
+            const existingBlPayments = payments.filter(p => convertedNoteKeys.has(p.invoiceId));
+            const updatedPaymentsMap = new Map<string, Payment>();
+            for (const p of existingBlPayments) {
+                const updatedP: Payment = {
                     ...p,
                     invoiceId: newInvoiceData.id,
                     invoiceNumber: newInvoiceData.documentId || newInvoiceData.id
-                } : p));
-            } else if (amountPaid > 0) {
-                // If payment was recorded on the note but not yet in payments table
-                const newP: Payment = {
-                    id: generateUUID(),
-                    invoiceId: newInvoiceData.id,
-                    invoiceNumber: newInvoiceData.documentId || newInvoiceData.id,
-                    clientId: newInvoiceData.clientId,
-                    clientName: newInvoiceData.clientName,
-                    date: note.paymentDate || note.date,
-                    amount: amountPaid,
-                    method: (note.paymentMethod as any) || 'Espèces',
-                    reference: note.checkNumber,
-                    bankName: note.bankName
                 };
-                await dbService.payments.add(newP);
-                setPayments(prev => [newP, ...prev]);
+                await dbService.payments.update(updatedP);
+                updatedPaymentsMap.set(updatedP.id, updatedP);
             }
 
-            // Link BL to Invoice so BL is no longer counted separately
-            const updatedNote = { ...note, invoiceId: newInvoiceData.documentId || newInvoiceData.id };
-            await dbService.deliveryNotes.update(updatedNote);
-            setDeliveryNotes(prev => prev.map(n => n.id === note.id ? updatedNote : n));
+            const createdFallbackPayments: Payment[] = [];
+            for (const note of notesToConvert) {
+                const notePaid = note.paymentAmount || 0;
+                const hasPaymentRow = existingBlPayments.some(p => p.invoiceId === note.id || (note.documentId && p.invoiceId === note.documentId));
+                if (notePaid > 0 && !hasPaymentRow) {
+                    const newP: Payment = {
+                        id: generateUUID(),
+                        invoiceId: newInvoiceData.id,
+                        invoiceNumber: newInvoiceData.documentId || newInvoiceData.id,
+                        clientId: newInvoiceData.clientId,
+                        clientName: newInvoiceData.clientName,
+                        date: note.paymentDate || note.date,
+                        amount: notePaid,
+                        method: (note.paymentMethod as any) || 'Espèces',
+                        reference: note.checkNumber,
+                        bankName: note.bankName,
+                        notes: `Règlement BL ${note.documentId || note.id}`
+                    };
+                    await dbService.payments.add(newP);
+                    createdFallbackPayments.push(newP);
+                }
+            }
+
+            if (updatedPaymentsMap.size > 0 || createdFallbackPayments.length > 0) {
+                setPayments(prev => [
+                    ...createdFallbackPayments,
+                    ...prev.map(p => updatedPaymentsMap.get(p.id) || p)
+                ]);
+            }
+
+            // Link every converted BL to the new Invoice so none are counted separately
+            const linkedInvoiceRef = newInvoiceData.documentId || newInvoiceData.id;
+            const updatedNotesMap = new Map<string, DeliveryNote>();
+            for (const note of notesToConvert) {
+                const updatedNote = { ...note, invoiceId: linkedInvoiceRef };
+                await dbService.deliveryNotes.update(updatedNote);
+                updatedNotesMap.set(note.id, updatedNote);
+            }
+            setDeliveryNotes(prev => prev.map(n => updatedNotesMap.get(n.id) || n));
             
             navigate('/sales/invoices');
         } catch (e: any) {

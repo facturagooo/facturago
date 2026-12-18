@@ -64,6 +64,11 @@ const DocumentPreview: React.FC<DocumentPreviewProps> = ({ settings, document, c
     };
 
     const getLineMultiplier = (item: any) => {
+        const mode = item.calculationMode || calculationMode;
+        if (mode === 'm2') return (item.length || 1) * (item.height || 1);
+        if (mode === 'ml') return (item.length || 1);
+        if (mode === 'kg') return (item.weight || 1);
+        if (mode === 'days') return (item.days || 1);
         if (isM2) return (item.length || 1) * (item.height || 1);
         if (isML) return (item.length || 1);
         return 1;
