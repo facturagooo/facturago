@@ -163,8 +163,9 @@ const Statistics: React.FC<StatisticsProps> = ({ invoices, deliveryNotes = [], p
 
             const paidRevenue = paidInvoices.reduce((sum, inv) => sum + getInvAmount(inv), 0) + billedBLRevenue;
 
-            // Calculate Total Purchase Orders Volume for the period
+            // Calculate Total Purchase Orders & Purchase Invoices Volume for the period (exclude converted BCs)
             const periodPOs = purchaseOrders.filter(po => 
+                !po.convertedInvoiceId &&
                 (po.amountPaid >= po.totalAmount && po.totalAmount > 0) && 
                 isInRange(po.date, s, e)
             );
@@ -238,6 +239,7 @@ const Statistics: React.FC<StatisticsProps> = ({ invoices, deliveryNotes = [], p
 
         const supplierChargeMap = new Map<string, number>();
         purchaseOrders.filter(po => 
+            !po.convertedInvoiceId &&
             (po.status === PurchaseOrderStatus.Paid || po.amountPaid > 0) && 
             isInRange(po.date, start, end)
         ).forEach(po => {

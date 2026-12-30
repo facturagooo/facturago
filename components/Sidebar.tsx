@@ -33,9 +33,21 @@ const Sidebar: React.FC<SidebarProps> = ({ onClose, showYearlyArchives = false }
     const location = useLocation();
     const navigate = useNavigate();
     const { t, language, setLanguage, isRTL } = useLanguage();
-    const [openMenu, setOpenMenu] = useState<string | null>(null);
+    const [openMenu, setOpenMenu] = useState<string | null>(() => {
+        if (location.pathname.startsWith('/purchases')) return t('purchases');
+        if (location.pathname.startsWith('/sales')) return t('sales');
+        return null;
+    });
     const [langMenuOpen, setLangMenuOpen] = useState(false);
     const langMenuRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (location.pathname.startsWith('/purchases')) {
+            setOpenMenu(t('purchases'));
+        } else if (location.pathname.startsWith('/sales') && location.pathname !== '/sales/payments') {
+            setOpenMenu(t('sales'));
+        }
+    }, [location.pathname, language]);
 
     // Close language menu when clicking outside
     useEffect(() => {
@@ -73,6 +85,7 @@ const Sidebar: React.FC<SidebarProps> = ({ onClose, showYearlyArchives = false }
             icon: ShoppingBag,
             children: [
                 { id: 'purchase_orders', name: t('purchaseOrders'), href: '/purchases/orders' },
+                { id: 'purchase_invoices', name: t('purchaseInvoices'), href: '/purchases/invoices' },
             ],
         },
         { id: 'stock', name: t('stock'), href: '/stock', icon: Archive },

@@ -22,7 +22,9 @@ import TemplateCustomizer from './components/TemplateCustomizer';
 import StockManagement from './components/StockManagement';
 import DeliveryNotesComponent from './components/DeliveryNotes';
 import PurchaseOrders from './components/PurchaseOrders';
+import PurchaseInvoices from './components/PurchaseInvoices';
 import CreditNotesComponent from './components/CreditNotes';
+import { isPurchaseInvoice } from './utils/purchaseStatusHelper';
 import PaymentTracking from './components/PaymentTracking';
 import Statistics from './components/Statistics';
 import Expenses from './components/Expenses';
@@ -186,7 +188,7 @@ const MainContent: React.FC = () => {
         return `${prefix}${(maxCode + 1).toString().padStart(3, '0')}`;
     };
 
-    const generateDocumentId = (type: 'quote' | 'invoice' | 'purchaseOrder' | 'deliveryNote' | 'creditNote', currentItems: { id: string, documentId?: string, date?: string }[], forcedRank?: number, overrideYear?: number) => {
+    const generateDocumentId = (type: 'quote' | 'invoice' | 'purchaseOrder' | 'purchaseInvoice' | 'deliveryNote' | 'creditNote', currentItems: { id: string, documentId?: string, date?: string }[], forcedRank?: number, overrideYear?: number) => {
         const targetYear = overrideYear || new Date().getFullYear();
 
         // Scope existing documents strictly to targetYear so every new year (e.g. 2027)
@@ -199,6 +201,7 @@ const MainContent: React.FC = () => {
             quote: 'quoteNumbering',
             deliveryNote: 'deliveryNoteNumbering',
             purchaseOrder: 'purchaseOrderNumbering',
+            purchaseInvoice: 'purchaseInvoiceNumbering',
             creditNote: 'creditNoteNumbering'
         };
         const config = companySettings?.[configKeys[type]] as any;
@@ -238,6 +241,7 @@ const MainContent: React.FC = () => {
             case 'quote': prefix = 'DEV'; break;
             case 'deliveryNote': prefix = 'BL'; break;
             case 'purchaseOrder': prefix = 'BC'; break;
+            case 'purchaseInvoice': prefix = 'FA-A'; break;
             case 'creditNote': prefix = 'AV'; break;
             default: prefix = 'DOC';
         }
@@ -260,7 +264,7 @@ const MainContent: React.FC = () => {
         return `${pattern}${nextNumber.toString().padStart(5, '0')}`;
     };
 
-    const resequenceDocumentIds = async (type: 'invoice' | 'quote' | 'deliveryNote' | 'purchaseOrder' | 'creditNote', itemsAfterDeletion: any[]) => {
+    const resequenceDocumentIds = async (type: 'invoice' | 'quote' | 'deliveryNote' | 'purchaseOrder' | 'purchaseInvoice' | 'creditNote', itemsAfterDeletion: any[]) => {
         // Group documents by calendar year so each year's numbering sequence
         // stays strictly independent and restarts at 1 every new year.
         const itemsByYear = new Map<number, any[]>();
@@ -310,7 +314,7 @@ const MainContent: React.FC = () => {
         if (updates.length > 0) {
             try {
                 // Batch updates in database
-                const storeName = type === 'purchaseOrder' ? 'purchaseOrders' : type + 's';
+                const storeName = (type === 'purchaseOrder' || type === 'purchaseInvoice') ? 'purchaseOrders' : type + 's';
                 await (dbService[storeName] as any).bulkUpdate(updates);
                 
                 if (paymentUpdates.length > 0) {
@@ -331,6 +335,7 @@ const MainContent: React.FC = () => {
                     quote: setQuotes,
                     deliveryNote: setDeliveryNotes,
                     purchaseOrder: setPurchaseOrders,
+                    purchaseInvoice: setPurchaseOrders,
                     creditNote: setCreditNotes
                 };
                 
@@ -1593,10 +1598,13 @@ const MainContent: React.FC = () => {
         }
     };
 
+    const regularPurchaseOrders = purchaseOrders.filter(o => !isPurchaseInvoice(o));
+    const purchaseInvoicesList = purchaseOrders.filter(o => isPurchaseInvoice(o));
+
     const addPurchaseOrder = async (orderData: Omit<PurchaseOrder, 'id'>) => {
         try {
-            const documentId = orderData.documentId || generateDocumentId('purchaseOrder', purchaseOrders, undefined, extractDocumentYear({ date: orderData.date }));
-            const newOrder: PurchaseOrder = { id: generateUUID(), documentId: documentId, ...orderData };
+            const documentId = orderData.documentId || generateDocumentId('purchaseOrder', regularPurchaseOrders, undefined, extractDocumentYear({ date: orderData.date }));
+            const newOrder: PurchaseOrder = { id: generateUUID(), documentId: documentId, ...orderData, documentType: 'purchase_order' };
             await dbService.purchaseOrders.add(newOrder);
             setPurchaseOrders(prev => [newOrder, ...prev].sort((a, b) => (b.documentId || b.id).localeCompare(a.documentId || a.id)));
         } catch (e: any) {
@@ -1643,24 +1651,347 @@ const MainContent: React.FC = () => {
     const deletePurchaseOrder = async (orderId: string) => {
         try {
             const orderToDelete = purchaseOrders.find(o => o.id === orderId);
-            const refPattern = `Reception ${orderToDelete?.documentId || orderId}`;
+            const wasInvoice = orderToDelete ? isPurchaseInvoice(orderToDelete) : false;
+            const refPatterns = [
+                `Reception ${orderToDelete?.documentId || orderId}`,
+                `Facture Achat ${orderToDelete?.documentId || orderId}`
+            ];
 
             // Cleanup related stock movements (Achat)
-            const relatedMovements = stockMovements.filter(m => m.reference === refPattern);
-            for(const m of relatedMovements) {
-                // We should also reverse the stock change if we delete the movement?
-                // Actually, if we delete a "Received" PO, we should probably reverse the stock it added.
+            const relatedMovements = stockMovements.filter(m => m.reference && refPatterns.includes(m.reference));
+            for (const m of relatedMovements) {
                 await updateProductStock(m.productId, -m.quantity, m.variantId);
                 await dbService.stockMovements.delete(m.id);
             }
 
             await dbService.purchaseOrders.delete(orderId);
-            setStockMovements(prev => prev.filter(m => m.reference !== refPattern));
+            setStockMovements(prev => prev.filter(m => !m.reference || !refPatterns.includes(m.reference)));
             const remaining = purchaseOrders.filter(o => o.id !== orderId);
             setPurchaseOrders(remaining);
-            await resequenceDocumentIds('purchaseOrder', remaining);
+
+            if (wasInvoice) {
+                await resequenceDocumentIds('purchaseInvoice', remaining.filter(o => isPurchaseInvoice(o)));
+            } else {
+                await resequenceDocumentIds('purchaseOrder', remaining.filter(o => !isPurchaseInvoice(o)));
+            }
         } catch (e: any) {
-            alert("Erreur suppression commande: " + e.message);
+            alert("Erreur suppression document d'achat: " + e.message);
+        }
+    };
+
+    const addPurchaseInvoice = async (invoiceData: any) => {
+        try {
+            const { initialPayments, ...fields } = invoiceData;
+            const documentId = fields.documentId || generateDocumentId('purchaseInvoice', purchaseInvoicesList, undefined, extractDocumentYear({ date: fields.date }));
+            const updatedLineItems = [...(fields.lineItems || [])];
+            if (updatedLineItems.length > 0) {
+                updatedLineItems[0] = {
+                    ...updatedLineItems[0],
+                    documentType: 'purchase_invoice',
+                    dueDate: fields.dueDate || updatedLineItems[0].dueDate,
+                    reference: fields.reference || updatedLineItems[0].reference,
+                    subject: fields.subject || updatedLineItems[0].subject,
+                    paymentMethod: fields.paymentMethod || updatedLineItems[0].paymentMethod,
+                    checkNumber: fields.checkNumber || updatedLineItems[0].checkNumber,
+                    bankName: fields.bankName || updatedLineItems[0].bankName,
+                    paymentDetails: fields.paymentDetails || updatedLineItems[0].paymentDetails,
+                    paymentDate: fields.paymentDate || updatedLineItems[0].paymentDate,
+                    sourceOrderId: fields.sourceOrderId || updatedLineItems[0].sourceOrderId,
+                    notes: fields.notes || updatedLineItems[0].notes
+                };
+            }
+
+            const newInvoice: PurchaseOrder = {
+                id: generateUUID(),
+                ...fields,
+                documentId,
+                documentType: 'purchase_invoice',
+                lineItems: updatedLineItems
+            };
+
+            const savedInvoice = await dbService.purchaseOrders.add(newInvoice);
+            setPurchaseOrders(prev => [savedInvoice, ...prev].sort((a, b) => (b.documentId || b.id).localeCompare(a.documentId || a.id)));
+
+            // Add stock for non-draft purchase invoice (unless converted from an already received BC)
+            if (savedInvoice.status !== PurchaseOrderStatus.Draft && !savedInvoice.sourceOrderId) {
+                for (const item of savedInvoice.lineItems) {
+                    if (item.productId) {
+                        await addStockMovement({
+                            productId: item.productId,
+                            variantId: item.variantId,
+                            productName: item.name,
+                            date: savedInvoice.date,
+                            quantity: item.quantity,
+                            type: 'Achat',
+                            reference: `Facture Achat ${savedInvoice.documentId || savedInvoice.id}`
+                        });
+                    }
+                }
+            }
+
+            // Log initial supplier payments in expenses for Statistics tracking
+            if (Array.isArray(initialPayments) && initialPayments.length > 0) {
+                for (const p of initialPayments) {
+                    if (Number(p.amount) > 0) {
+                        await addExpense({
+                            date: p.date || savedInvoice.date,
+                            description: `Paiement Facture d'Achat #${savedInvoice.documentId || savedInvoice.id} - ${savedInvoice.supplierName} (${p.method}${p.reference ? ` N°${p.reference}` : ''})`,
+                            amount: Number(p.amount),
+                            category: 'Achats',
+                            reference: p.reference || savedInvoice.documentId,
+                            purchaseOrderId: savedInvoice.id
+                        });
+                    }
+                }
+            }
+
+            return savedInvoice;
+        } catch (e: any) {
+            console.error("Error creating purchase invoice", e);
+            alert("Erreur création facture d'achat: " + e.message);
+            throw e;
+        }
+    };
+
+    const updatePurchaseInvoice = async (invoiceData: any, id: string) => {
+        try {
+            const existing = purchaseOrders.find(o => o.id === id);
+            if (!existing) return;
+            const { initialPayments, ...fields } = invoiceData;
+            const updatedLineItems = [...(fields.lineItems || existing.lineItems || [])];
+            if (updatedLineItems.length > 0) {
+                updatedLineItems[0] = {
+                    ...updatedLineItems[0],
+                    documentType: 'purchase_invoice',
+                    dueDate: fields.dueDate,
+                    reference: fields.reference,
+                    subject: fields.subject,
+                    paymentMethod: fields.paymentMethod,
+                    checkNumber: fields.checkNumber,
+                    bankName: fields.bankName,
+                    paymentDetails: fields.paymentDetails,
+                    paymentDate: fields.paymentDate,
+                    sourceOrderId: fields.sourceOrderId || existing.sourceOrderId,
+                    notes: fields.notes
+                };
+            }
+
+            const updatedInvoice: PurchaseOrder = {
+                ...existing,
+                ...fields,
+                id,
+                documentType: 'purchase_invoice',
+                lineItems: updatedLineItems
+            };
+
+            const saved = await dbService.purchaseOrders.update(updatedInvoice);
+            setPurchaseOrders(prev => prev.map(o => o.id === id ? saved : o));
+
+            if (Array.isArray(initialPayments) && initialPayments.length > 0) {
+                for (const p of initialPayments) {
+                    if (Number(p.amount) > 0) {
+                        await addExpense({
+                            date: p.date || new Date().toISOString().split('T')[0],
+                            description: `Paiement Facture d'Achat #${saved.documentId || saved.id} - ${saved.supplierName} (${p.method}${p.reference ? ` N°${p.reference}` : ''})`,
+                            amount: Number(p.amount),
+                            category: 'Achats',
+                            reference: p.reference || saved.documentId,
+                            purchaseOrderId: saved.id
+                        });
+                    }
+                }
+            }
+        } catch (e: any) {
+            console.error("Error updating purchase invoice", e);
+            alert("Erreur mise à jour facture d'achat: " + e.message);
+            throw e;
+        }
+    };
+
+    const recordPurchasePayment = async (
+        order: PurchaseOrder,
+        paymentLines: Array<{ id?: string; amount: number; method: 'Virement' | 'Chèque' | 'Effet' | 'Espèces' | 'Carte Bancaire'; reference?: string; bankName?: string; date: string }>
+    ) => {
+        try {
+            const validLines = paymentLines.filter(l => Number(l.amount) > 0);
+            if (validLines.length === 0) return;
+
+            const totalAdded = validLines.reduce((sum, l) => sum + Number(l.amount), 0);
+            const newAmountPaid = (Number(order.amountPaid) || 0) + totalAdded;
+            const lastDate = validLines[validLines.length - 1].date || new Date().toISOString().split('T')[0];
+
+            const existingDetails: PaymentDetailItem[] = order.paymentDetails || order.lineItems?.[0]?.paymentDetails || [];
+            const baseDetails: PaymentDetailItem[] = existingDetails.length > 0
+                ? [...existingDetails]
+                : ((order.paymentMethod === 'Chèque' || order.paymentMethod === 'Effet') && (order.checkNumber || order.bankName)
+                    ? [{ method: order.paymentMethod, number: order.checkNumber, bankName: order.bankName }]
+                    : []);
+
+            const incomingDetails: PaymentDetailItem[] = validLines.map(l => ({
+                id: l.id || generateUUID(),
+                method: l.method,
+                number: l.reference?.trim() || undefined,
+                bankName: l.bankName?.trim() || undefined,
+                amount: Number(l.amount),
+                dueDate: l.date || undefined
+            }));
+
+            const mergedDetails = [...baseDetails, ...incomingDetails];
+            const uniqueMethods = Array.from(new Set(mergedDetails.map(d => d.method).filter(Boolean)));
+            const summaryMethod = uniqueMethods.length === 1
+                ? uniqueMethods[0]
+                : (uniqueMethods.length > 1 ? uniqueMethods.join(' / ') : validLines[0].method);
+            const summaryNumbers = mergedDetails.map(d => d.number).filter(Boolean).join(', ') || undefined;
+            const summaryBanks = Array.from(new Set(mergedDetails.map(d => d.bankName).filter(Boolean))).join(', ') || undefined;
+
+            const newStatus = (order.totalAmount > 0 && newAmountPaid >= order.totalAmount - 0.01)
+                ? PurchaseOrderStatus.Paid
+                : order.status;
+
+            const updatedLineItems = order.lineItems && order.lineItems.length > 0
+                ? [
+                    {
+                        ...order.lineItems[0],
+                        documentType: isPurchaseInvoice(order) ? 'purchase_invoice' as const : order.lineItems[0].documentType,
+                        dueDate: order.dueDate || order.lineItems[0].dueDate,
+                        paymentMethod: summaryMethod,
+                        checkNumber: summaryNumbers,
+                        bankName: summaryBanks,
+                        paymentDetails: mergedDetails,
+                        paymentDate: lastDate
+                    },
+                    ...order.lineItems.slice(1)
+                ]
+                : order.lineItems;
+
+            const updatedOrder: PurchaseOrder = {
+                ...order,
+                amountPaid: newAmountPaid,
+                status: newStatus,
+                paymentDate: lastDate,
+                paymentMethod: summaryMethod,
+                checkNumber: summaryNumbers,
+                bankName: summaryBanks,
+                paymentDetails: mergedDetails,
+                lineItems: updatedLineItems
+            };
+
+            const savedOrder = await dbService.purchaseOrders.update(updatedOrder);
+            setPurchaseOrders(prev => prev.map(o => o.id === order.id ? savedOrder : o));
+
+            const docLabel = isPurchaseInvoice(order) ? "Facture d'Achat" : 'BC';
+            for (const l of validLines) {
+                await addExpense({
+                    date: l.date || new Date().toISOString().split('T')[0],
+                    description: `Paiement ${docLabel} #${order.documentId || order.id} - ${order.supplierName} (${l.method}${l.reference ? ` N°${l.reference}` : ''})`,
+                    amount: Number(l.amount),
+                    category: 'Achats',
+                    reference: l.reference || order.documentId,
+                    purchaseOrderId: order.id
+                });
+            }
+        } catch (e: any) {
+            console.error("Error recording purchase payment", e);
+            alert("Erreur enregistrement paiement fournisseur: " + e.message);
+            throw e;
+        }
+    };
+
+    const convertPurchaseOrderToPurchaseInvoice = async (order: PurchaseOrder) => {
+        try {
+            const invoiceDate = new Date().toISOString().split('T')[0];
+            const dueDate = order.dueDate || order.lineItems?.[0]?.dueDate || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+            const documentId = generateDocumentId('purchaseInvoice', purchaseInvoicesList, undefined, extractDocumentYear({ date: invoiceDate }));
+
+            const clonedItems = JSON.parse(JSON.stringify(order.lineItems || [])) as LineItem[];
+            if (clonedItems.length > 0) {
+                clonedItems[0] = {
+                    ...clonedItems[0],
+                    documentType: 'purchase_invoice',
+                    dueDate,
+                    reference: order.documentId || order.reference,
+                    subject: order.subject || `Facture d'achat depuis ${order.documentId || order.id}`,
+                    paymentMethod: order.paymentMethod || clonedItems[0].paymentMethod || 'Virement',
+                    checkNumber: order.checkNumber || clonedItems[0].checkNumber,
+                    bankName: order.bankName || clonedItems[0].bankName,
+                    paymentDetails: order.paymentDetails || clonedItems[0].paymentDetails,
+                    sourceOrderId: order.id,
+                    notes: order.notes || clonedItems[0].notes
+                };
+            }
+
+            const total = Number(order.totalAmount) || 0;
+            const paid = Number(order.amountPaid) || 0;
+            const newInvoice: PurchaseOrder = {
+                id: generateUUID(),
+                documentId,
+                documentType: 'purchase_invoice',
+                supplierId: order.supplierId,
+                supplierName: order.supplierName,
+                date: invoiceDate,
+                dueDate,
+                reference: order.documentId || order.reference,
+                subject: order.subject || `Facture d'achat depuis ${order.documentId || order.id}`,
+                paymentMethod: order.paymentMethod || order.lineItems?.[0]?.paymentMethod || 'Virement',
+                checkNumber: order.checkNumber || order.lineItems?.[0]?.checkNumber,
+                bankName: order.bankName || order.lineItems?.[0]?.bankName,
+                paymentDetails: order.paymentDetails || order.lineItems?.[0]?.paymentDetails,
+                sourceOrderId: order.id,
+                notes: order.notes || order.lineItems?.[0]?.notes,
+                lineItems: clonedItems,
+                status: (total > 0 && paid >= total - 0.01) ? PurchaseOrderStatus.Paid : PurchaseOrderStatus.Received,
+                subTotal: order.subTotal,
+                vatAmount: order.vatAmount,
+                totalAmount: order.totalAmount,
+                amountPaid: paid,
+                discountType: order.discountType,
+                discountValue: order.discountValue,
+                showDimensions: order.showDimensions
+            };
+
+            const savedInvoice = await dbService.purchaseOrders.add(newInvoice);
+
+            // If original BC was not yet marked Received, add stock now
+            if (order.status !== PurchaseOrderStatus.Received && order.status !== PurchaseOrderStatus.Paid) {
+                for (const item of savedInvoice.lineItems) {
+                    if (item.productId) {
+                        await addStockMovement({
+                            productId: item.productId,
+                            variantId: item.variantId,
+                            productName: item.name,
+                            date: invoiceDate,
+                            quantity: item.quantity,
+                            type: 'Achat',
+                            reference: `Facture Achat ${savedInvoice.documentId || savedInvoice.id}`
+                        });
+                    }
+                }
+            }
+
+            // Mark source BC as converted so supplier debt is not double-counted
+            const updatedSourceItems = [...(order.lineItems || [])];
+            if (updatedSourceItems.length > 0) {
+                updatedSourceItems[0] = {
+                    ...updatedSourceItems[0],
+                    convertedInvoiceId: savedInvoice.documentId || savedInvoice.id
+                };
+            }
+            const updatedSourceOrder: PurchaseOrder = {
+                ...order,
+                convertedInvoiceId: savedInvoice.documentId || savedInvoice.id,
+                lineItems: updatedSourceItems
+            };
+            const savedSourceOrder = await dbService.purchaseOrders.update(updatedSourceOrder);
+
+            setPurchaseOrders(prev => [
+                savedInvoice,
+                ...prev.map(o => o.id === order.id ? savedSourceOrder : o)
+            ].sort((a, b) => (b.documentId || b.id).localeCompare(a.documentId || a.id)));
+
+            navigate('/purchases/invoices');
+        } catch (e: any) {
+            console.error("Error converting PO to Purchase Invoice", e);
+            alert("Erreur conversion en facture d'achat: " + e.message);
         }
     };
 
@@ -1759,12 +2090,13 @@ const MainContent: React.FC = () => {
                             <Route path="/sales/credit-notes" element={<CreditNotesComponent creditNotes={creditNotes} onUpdateCreditNoteStatus={updateCreditNoteStatus} onCreateCreditNote={addCreditNote} onUpdateCreditNote={updateCreditNote} onDeleteCreditNote={deleteCreditNote} clients={clients} products={products} companySettings={companySettings} generateDocumentId={(year?: number) => generateDocumentId('creditNote', creditNotes, undefined, year)} />} />
                             <Route path="/sales/payments" element={<PaymentTracking invoices={invoices} deliveryNotes={deliveryNotes} payments={payments} onAddPayment={addPayment} clients={clients} companySettings={companySettings} />} />
                             <Route path="/sales/delivery" element={<DeliveryNotesComponent deliveryNotes={deliveryNotes} invoices={invoices} onAddPayment={addPayment} onCreateDeliveryNote={createDeliveryNote} onUpdateDeliveryNote={updateDeliveryNote} onDeleteDeliveryNote={deleteDeliveryNote} onCreateInvoice={createInvoiceFromDeliveryNote} clients={clients} products={products} companySettings={companySettings} generateDocumentId={(year?: number) => generateDocumentId('deliveryNote', deliveryNotes, undefined, year)} />} />
-                            <Route path="/purchases/orders" element={<PurchaseOrders orders={purchaseOrders} suppliers={suppliers} products={products} onAddOrder={addPurchaseOrder} onUpdateOrder={updatePurchaseOrder} onUpdateStatus={updatePurchaseOrderStatus} onDeleteOrder={deletePurchaseOrder} onConvertToInvoice={(order) => navigate('/sales/invoices', { state: { prefilledOrder: order } })} companySettings={companySettings} generateDocumentId={(year?: number) => generateDocumentId('purchaseOrder', purchaseOrders, undefined, year)} />} />
+                            <Route path="/purchases/orders" element={<PurchaseOrders orders={regularPurchaseOrders} suppliers={suppliers} products={products} onAddOrder={addPurchaseOrder} onUpdateOrder={updatePurchaseOrder} onUpdateStatus={updatePurchaseOrderStatus} onDeleteOrder={deletePurchaseOrder} onConvertToInvoice={(order) => navigate('/sales/invoices', { state: { prefilledOrder: order } })} onConvertToPurchaseInvoice={convertPurchaseOrderToPurchaseInvoice} companySettings={companySettings} generateDocumentId={(year?: number) => generateDocumentId('purchaseOrder', regularPurchaseOrders, undefined, year)} />} />
+                            <Route path="/purchases/invoices" element={<PurchaseInvoices purchaseInvoices={purchaseInvoicesList} suppliers={suppliers} products={products} onAddPurchaseInvoice={addPurchaseInvoice} onUpdatePurchaseInvoice={updatePurchaseInvoice} onDeletePurchaseInvoice={deletePurchaseOrder} onRecordPurchasePayment={recordPurchasePayment} companySettings={companySettings} generateDocumentId={(year?: number) => generateDocumentId('purchaseInvoice', purchaseInvoicesList, undefined, year)} />} />
                             <Route path="/stock" element={<StockManagement products={products} movements={stockMovements} onAddMovement={addStockMovement} />} />
                             <Route path="/expenses" element={<Expenses expenses={expenses} onAddExpense={addExpense} onUpdateExpense={updateExpense} onDeleteExpense={deleteExpense} companySettings={companySettings} />} />
                             <Route path="/personnel" element={<PersonnelManagement companySettings={companySettings} onAddExpense={addExpense} initialEmployees={employees} initialAttendances={attendances} initialPayments={salaryPayments} />} />
                             <Route path="/clients" element={<ClientsComponent clients={clients} onAddClient={addClient} onUpdateClient={updateClient} onDeleteClient={deleteClient} onDeleteClients={deleteClient} />} />
-                            <Route path="/suppliers" element={<SuppliersComponent suppliers={suppliers} purchaseOrders={purchaseOrders} onUpdatePurchaseOrder={updatePurchaseOrder} onAddExpense={addExpense} onAddSupplier={addSupplier} onUpdateSupplier={updateSupplier} onDeleteSupplier={deleteSupplier} onDeleteSuppliers={deleteSupplier} companySettings={companySettings} />} />
+                            <Route path="/suppliers" element={<SuppliersComponent suppliers={suppliers} purchaseOrders={purchaseOrders} onUpdatePurchaseOrder={updatePurchaseOrder} onRecordPurchasePayment={recordPurchasePayment} onAddExpense={addExpense} onAddSupplier={addSupplier} onUpdateSupplier={updateSupplier} onDeleteSupplier={deleteSupplier} onDeleteSuppliers={deleteSupplier} companySettings={companySettings} />} />
                             <Route path="/products" element={<ProductsComponent products={products} onAddProduct={addProduct} onAddProducts={addProducts} onUpdateProduct={updateProduct} onDeleteProduct={deleteProducts} onDeleteProducts={deleteProducts} companySettings={companySettings} />} />
                             <Route path="/products/new" element={<ProductsComponent products={products} onAddProduct={addProduct} onAddProducts={addProducts} onUpdateProduct={updateProduct} onDeleteProduct={deleteProducts} onDeleteProducts={deleteProducts} companySettings={companySettings} />} />
                             <Route path="/products/edit/:productId" element={<ProductsComponent products={products} onAddProduct={addProduct} onAddProducts={addProducts} onUpdateProduct={updateProduct} onDeleteProduct={deleteProducts} onDeleteProducts={deleteProducts} companySettings={companySettings} />} />

@@ -338,6 +338,11 @@ const getAll = async <T>(storeName: string): Promise<T[]> => {
                             dueDate: firstItem.dueDate || item.dueDate,
                             expiryDate: firstItem.expiryDate || item.expiryDate,
                             expectedDate: firstItem.expectedDate || item.expectedDate,
+                            reference: firstItem.reference || item.reference,
+                            documentType: firstItem.documentType || item.documentType,
+                            sourceOrderId: firstItem.sourceOrderId || item.sourceOrderId,
+                            convertedInvoiceId: firstItem.convertedInvoiceId || item.convertedInvoiceId,
+                            paymentDate: firstItem.paymentDate || item.paymentDate,
                             calculationMode: firstItem.calculationMode || item.calculationMode,
                             showDimensions: firstItem.showDimensions !== undefined ? firstItem.showDimensions : item.showDimensions
                         };
@@ -382,10 +387,12 @@ const add = async <T>(storeName: string, item: T): Promise<T> => {
         if (!userId || !companyId) throw new Error("User not authenticated");
 
         const originalItem = { ...item } as any;
-        const { paymentMethod, paymentDetails, notes, subject, purchaseOrderNumber, dueDate, expiryDate, expectedDate, calculationMode, showDimensions, userId: _, ...itemToSave } = originalItem;
+        const { paymentMethod, paymentDetails, notes, subject, purchaseOrderNumber, dueDate, expiryDate, expectedDate, calculationMode, showDimensions, documentType, sourceOrderId, convertedInvoiceId, paymentDate, userId: _, ...itemToSave } = originalItem;
         
         if (tableName === 'purchase_orders') {
             if (dueDate) itemToSave.dueDate = dueDate;
+        } else if (tableName === 'invoices' || tableName === 'delivery_notes') {
+            if (paymentDate) itemToSave.paymentDate = paymentDate;
         }
 
         if (['quotes', 'invoices'].includes(tableName)) {
@@ -458,6 +465,11 @@ const add = async <T>(storeName: string, item: T): Promise<T> => {
                 dueDate: firstItem.dueDate || savedItem.dueDate || originalItem.dueDate,
                 expiryDate: firstItem.expiryDate || savedItem.expiryDate || originalItem.expiryDate,
                 expectedDate: firstItem.expectedDate || savedItem.expectedDate || originalItem.expectedDate,
+                reference: firstItem.reference || savedItem.reference || originalItem.reference,
+                documentType: firstItem.documentType || savedItem.documentType || originalItem.documentType,
+                sourceOrderId: firstItem.sourceOrderId || savedItem.sourceOrderId || originalItem.sourceOrderId,
+                convertedInvoiceId: firstItem.convertedInvoiceId || savedItem.convertedInvoiceId || originalItem.convertedInvoiceId,
+                paymentDate: firstItem.paymentDate || savedItem.paymentDate || originalItem.paymentDate,
                 calculationMode: firstItem.calculationMode || savedItem.calculationMode || originalItem.calculationMode,
                 showDimensions: firstItem.showDimensions !== undefined ? firstItem.showDimensions : (savedItem.showDimensions !== undefined ? savedItem.showDimensions : originalItem.showDimensions)
             } as T;
@@ -481,10 +493,12 @@ const update = async <T extends { id: string }>(storeName: string, item: T): Pro
         if (!companyId) throw new Error("User not authenticated");
 
         const originalItem = { ...item } as any;
-        const { id, paymentMethod, paymentDetails, notes, subject, purchaseOrderNumber, dueDate, expiryDate, expectedDate, calculationMode, showDimensions, user_id, userId: _, created_at, ...itemToSave } = originalItem;
+        const { id, paymentMethod, paymentDetails, notes, subject, purchaseOrderNumber, dueDate, expiryDate, expectedDate, calculationMode, showDimensions, documentType, sourceOrderId, convertedInvoiceId, paymentDate, user_id, userId: _, created_at, ...itemToSave } = originalItem;
         
         if (tableName === 'purchase_orders') {
             if (dueDate) itemToSave.dueDate = dueDate;
+        } else if (tableName === 'invoices' || tableName === 'delivery_notes') {
+            if (paymentDate) itemToSave.paymentDate = paymentDate;
         }
 
         if (['quotes', 'invoices'].includes(tableName)) {
@@ -563,6 +577,11 @@ const update = async <T extends { id: string }>(storeName: string, item: T): Pro
                 dueDate: firstItem.dueDate || savedItem.dueDate || originalItem.dueDate,
                 expiryDate: firstItem.expiryDate || savedItem.expiryDate || originalItem.expiryDate,
                 expectedDate: firstItem.expectedDate || savedItem.expectedDate || originalItem.expectedDate,
+                reference: firstItem.reference || savedItem.reference || originalItem.reference,
+                documentType: firstItem.documentType || savedItem.documentType || originalItem.documentType,
+                sourceOrderId: firstItem.sourceOrderId || savedItem.sourceOrderId || originalItem.sourceOrderId,
+                convertedInvoiceId: firstItem.convertedInvoiceId || savedItem.convertedInvoiceId || originalItem.convertedInvoiceId,
+                paymentDate: firstItem.paymentDate || savedItem.paymentDate || originalItem.paymentDate,
                 calculationMode: firstItem.calculationMode || savedItem.calculationMode || originalItem.calculationMode,
                 showDimensions: firstItem.showDimensions !== undefined ? firstItem.showDimensions : (savedItem.showDimensions !== undefined ? savedItem.showDimensions : originalItem.showDimensions)
             } as T;
@@ -703,7 +722,9 @@ const bulkUpdate = async <T extends { id: string }>(storeName: string, items: T[
             const chunk = items.slice(i, i + chunkSize);
             
             let cleanedChunk = chunk.map(item => {
-                const { id, paymentMethod, paymentDetails, notes, subject, purchaseOrderNumber, dueDate, expiryDate, expectedDate, calculationMode, showDimensions, user_id, userId, created_at, ...itemToSave } = item as any;
+                const { id, paymentMethod, paymentDetails, notes, subject, purchaseOrderNumber, dueDate, expiryDate, expectedDate, calculationMode, showDimensions, documentType, sourceOrderId, convertedInvoiceId, paymentDate, user_id, userId, created_at, ...itemToSave } = item as any;
+                if (tableName === 'purchase_orders' && dueDate) itemToSave.dueDate = dueDate;
+                if ((tableName === 'invoices' || tableName === 'delivery_notes') && paymentDate) itemToSave.paymentDate = paymentDate;
                 return { id, ...itemToSave, company_id: companyId };
             });
 

@@ -124,6 +124,10 @@ export interface LineItem {
   expiryDate?: string;
   expectedDate?: string;
   reference?: string;
+  documentType?: 'purchase_order' | 'purchase_invoice';
+  sourceOrderId?: string;
+  convertedInvoiceId?: string;
+  paymentDate?: string;
 }
 
 export interface Quote {
@@ -175,6 +179,10 @@ export interface PurchaseOrder {
     discountValue?: number;
     showDimensions?: boolean;
     notes?: string;
+    documentType?: 'purchase_order' | 'purchase_invoice';
+    sourceOrderId?: string;
+    convertedInvoiceId?: string;
+    paymentDate?: string;
 }
 
 export interface Invoice {
@@ -353,6 +361,7 @@ export interface CompanySettings {
     quoteNumbering?: NumberingConfig;
     deliveryNoteNumbering?: NumberingConfig;
     purchaseOrderNumbering?: NumberingConfig;
+    purchaseInvoiceNumbering?: NumberingConfig;
     creditNoteNumbering?: NumberingConfig;
     documentInfoPosition?: 'right' | 'left';
     showExpiryDate?: boolean;

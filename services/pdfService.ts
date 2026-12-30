@@ -50,6 +50,7 @@ interface PDFOptions {
 
 export type DocumentType =
   | "Facture"
+  | "Facture d'Achat"
   | "Devis"
   | "Bon de Livraison"
   | "Bon de Commande"
@@ -358,6 +359,11 @@ export const generateDocumentHTML = (
       "le présent document",
       "la présente facture",
     );
+  } else if (docType === "Facture d'Achat") {
+    txtAmountInWords = txtAmountInWords.replace(
+      "le présent document",
+      "la présente facture d'achat",
+    );
   } else {
     txtAmountInWords = txtAmountInWords.replace(
       "document",
@@ -402,18 +408,22 @@ export const generateDocumentHTML = (
   let titleDisplay = docType.toUpperCase();
   if (lang === "es") {
     if (docType === "Facture") titleDisplay = "FACTURA";
+    else if (docType === "Facture d'Achat") titleDisplay = "FACTURA DE COMPRA";
     else if (docType === "Devis") titleDisplay = "PRESUPUESTO";
     else if (docType === "Bon de Livraison") titleDisplay = "ALBARÁN";
     else if (docType === "Bon de Commande") titleDisplay = "PEDIDO";
     else if (docType === "Avoir") titleDisplay = "NOTA DE CRÉDITO";
   } else if (lang === "en") {
     if (docType === "Facture") titleDisplay = "INVOICE";
+    else if (docType === "Facture d'Achat") titleDisplay = "PURCHASE INVOICE";
     else if (docType === "Devis") titleDisplay = "QUOTE";
     else if (docType === "Bon de Livraison") titleDisplay = "DELIVERY NOTE";
     else if (docType === "Bon de Commande") titleDisplay = "PURCHASE ORDER";
     else if (docType === "Avoir") titleDisplay = "CREDIT NOTE";
   } else if (docType === "Avoir") {
     titleDisplay = "FACTURE D’AVOIR";
+  } else if (docType === "Facture d'Achat") {
+    titleDisplay = "FACTURE D'ACHAT";
   }
 
   let activeColumns: DocumentColumn[] = [];
@@ -599,7 +609,7 @@ export const generateDocumentHTML = (
       lang === "es" ? "es-ES" : lang === "en" ? "en-US" : "fr-FR",
     );
   } else if (
-    docType === "Facture" &&
+    (docType === "Facture" || docType === "Facture d'Achat") &&
     (doc.dueDate || doc.lineItems[0]?.dueDate)
   ) {
     const dateVal = doc.dueDate || doc.lineItems[0]?.dueDate;
@@ -945,7 +955,7 @@ export const generateDocumentHTML = (
     .join("");
 
   let paymentInfoHtml = "";
-  if ((docType === "Facture" || docType === "Bon de Livraison" || docType === "Bon de Commande") && showPrices) {
+  if ((docType === "Facture" || docType === "Facture d'Achat" || docType === "Bon de Livraison" || docType === "Bon de Commande") && showPrices) {
     const paid = doc.amountPaid || doc.paymentAmount || 0;
     const remaining = totalAmount - paid;
     if (paid > 0) {

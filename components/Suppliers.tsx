@@ -1,19 +1,30 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import Header from './Header';
 import AddSupplierModal from './AddSupplierModal';
 import ImportSuppliersModal from './ImportSuppliersModal';
 import ConfirmationModal from './ConfirmationModal';
-import { Plus, Pencil, Trash2, Building2, User, Search, ChevronLeft, ChevronRight, Upload, Landmark, AlertCircle, Clock, CheckCircle2, Wallet, ArrowUpRight } from 'lucide-react';
+import { Plus, Pencil, Trash2, Building2, User, Search, ChevronLeft, ChevronRight, Upload, Landmark, AlertCircle, Clock, CheckCircle2, Wallet, ArrowUpRight, FileText, Calendar, CreditCard, X, Loader2 } from 'lucide-react';
 import { Supplier, PurchaseOrder, PurchaseOrderStatus, Expense, CompanySettings } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
+import { getPurchaseStatusInfo, isPurchaseInvoice, PurchasePaymentState } from '../utils/purchaseStatusHelper';
+
+interface SupplierPaymentLineInput {
+    id: string;
+    amount: number;
+    method: 'Virement' | 'Chèque' | 'Effet' | 'Espèces' | 'Carte Bancaire';
+    reference: string;
+    bankName: string;
+    date: string;
+}
 
 interface SuppliersProps {
     companySettings?: CompanySettings | null;
     suppliers: Supplier[];
     purchaseOrders: PurchaseOrder[];
     onUpdatePurchaseOrder: (order: PurchaseOrder) => void;
+    onRecordPurchasePayment?: (order: PurchaseOrder, lines: SupplierPaymentLineInput[]) => Promise<void> | void;
     onAddExpense: (expense: Omit<Expense, 'id'>) => void;
     onAddSupplier: (supplier: Omit<Supplier, 'id' | 'supplierCode'>) => void;
     onUpdateSupplier: (supplier: Supplier) => void;
@@ -22,11 +33,16 @@ interface SuppliersProps {
 }
 
 const Suppliers: React.FC<SuppliersProps> = ({ 
-    suppliers, purchaseOrders, onUpdatePurchaseOrder, onAddExpense, onAddSupplier, onUpdateSupplier, onDeleteSupplier, onDeleteSuppliers, companySettings }) => {
+    suppliers, purchaseOrders, onUpdatePurchaseOrder, onRecordPurchasePayment, onAddExpense, onAddSupplier, onUpdateSupplier, onDeleteSupplier, onDeleteSuppliers, companySettings }) => {
     const { t, isRTL, language } = useLanguage();
     const location = useLocation();
+    const navigate = useNavigate();
+    const currencyCode = companySettings?.defaultCurrencyCode || 'MAD';
     const [activeTab, setActiveTab] = useState<'list' | 'credit'>('list');
+    const [creditViewMode, setCreditViewMode] = useState<'invoices' | 'suppliers'>('invoices');
+    const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'all' | PurchasePaymentState>('all');
     const [selectedSupplierForCredit, setSelectedSupplierForCredit] = useState<string | null>(null);
+    const [supplierDocFilter, setSupplierDocFilter] = useState<'all' | PurchasePaymentState>('all');
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [isImportOpen, setIsImportOpen] = useState(false);
     const [supplierToEdit, setSupplierToEdit] = useState<Supplier | null>(null);
@@ -36,7 +52,8 @@ const Suppliers: React.FC<SuppliersProps> = ({
     const [selectedSupplierIds, setSelectedSupplierIds] = useState<string[]>([]);
     const [isBulkConfirmOpen, setIsBulkConfirmOpen] = useState(false);
     const [paymentModalOrder, setPaymentModalOrder] = useState<PurchaseOrder | null>(null);
-    const [paymentAmount, setPaymentAmount] = useState('');
+    const [paymentLines, setPaymentLines] = useState<SupplierPaymentLineInput[]>([]);
+    const [isSavingPayment, setIsSavingPayment] = useState(false);
 
     // Pagination State
     const [currentPage, setCurrentPage] = useState(1);
@@ -166,70 +183,92 @@ const Suppliers: React.FC<SuppliersProps> = ({
         setIsModalOpen(false);
     };
 
+    // Active supplier purchase documents (exclude cancelled & BCs already converted into a Facture d'Achat)
+    const activePurchaseDocs = useMemo(() => {
+        return purchaseOrders
+            .filter(order => order.status !== PurchaseOrderStatus.Cancelled && !order.convertedInvoiceId)
+            .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    }, [purchaseOrders]);
+
     // Credit Calculations
     const supplierDebts = useMemo(() => {
-        const debts: Record<string, { total: number, paid: number, balance: number, overdue: number, count: number, hasUnpaid: boolean, hasPartial: boolean, status: 'unpaid' | 'partial' | 'paid' }> = {};
-        
-        purchaseOrders.forEach(order => {
-            if (order.status === PurchaseOrderStatus.Cancelled) return;
-            
+        const debts: Record<string, {
+            total: number;
+            paid: number;
+            balance: number;
+            overdue: number;
+            count: number;
+            invoiceCount: number;
+            hasUnpaid: boolean;
+            hasPartial: boolean;
+            hasOverdue: boolean;
+            status: 'unpaid' | 'partial' | 'overdue' | 'paid';
+        }> = {};
+
+        activePurchaseDocs.forEach(order => {
             if (!debts[order.supplierId]) {
-                debts[order.supplierId] = { total: 0, paid: 0, balance: 0, overdue: 0, count: 0, hasUnpaid: false, hasPartial: false, status: 'paid' };
+                debts[order.supplierId] = {
+                    total: 0, paid: 0, balance: 0, overdue: 0,
+                    count: 0, invoiceCount: 0,
+                    hasUnpaid: false, hasPartial: false, hasOverdue: false,
+                    status: 'paid'
+                };
             }
-            
-            const total = Number(order.totalAmount) || 0;
-            const paid = Number(order.amountPaid) || 0;
-            const balance = total - paid;
-            
-            debts[order.supplierId].total += total;
-            debts[order.supplierId].paid += paid;
-            debts[order.supplierId].balance += balance;
+
+            const info = getPurchaseStatusInfo(order, language);
+            debts[order.supplierId].total += info.total;
+            debts[order.supplierId].paid += info.paid;
+            debts[order.supplierId].balance += info.remaining;
             debts[order.supplierId].count += 1;
-            
-            if (balance > 0.01) {
-                if (paid > 0.01) {
+            if (isPurchaseInvoice(order)) {
+                debts[order.supplierId].invoiceCount += 1;
+            }
+
+            if (info.remaining > 0.01) {
+                if (info.paid > 0.01) {
                     debts[order.supplierId].hasPartial = true;
                 } else {
                     debts[order.supplierId].hasUnpaid = true;
                 }
             }
-            
-            if (balance > 0.01 && order.dueDate && new Date(order.dueDate) < new Date()) {
-                debts[order.supplierId].overdue += balance;
+
+            if (info.isOverdue) {
+                debts[order.supplierId].overdue += info.remaining;
+                debts[order.supplierId].hasOverdue = true;
             }
         });
 
-        // After gathering all totals, determine a display status for each supplier
         Object.keys(debts).forEach(id => {
             const d = debts[id];
             if (d.balance > 0.01) {
-                if (d.hasUnpaid && !d.hasPartial) {
-                    d.status = 'unpaid';
-                } else if (d.hasPartial && !d.hasUnpaid) {
+                if (d.hasOverdue) {
+                    d.status = 'overdue';
+                } else if (d.hasPartial) {
                     d.status = 'partial';
                 } else {
-                    // Mix of both - default to partial as it shows some payment activity
-                    d.status = 'partial';
+                    d.status = 'unpaid';
                 }
             } else {
                 d.status = 'paid';
             }
         });
-        
+
         return debts;
-    }, [purchaseOrders]);
+    }, [activePurchaseDocs, language]);
 
     const totalDebt = Object.values(supplierDebts).reduce((acc, d: any) => acc + d.balance, 0);
     const totalOverdue = Object.values(supplierDebts).reduce((acc, d: any) => acc + d.overdue, 0);
 
-    const [creditFilter, setCreditFilter] = useState<'all' | 'unpaid' | 'partial'>('all');
+    const [creditFilter, setCreditFilter] = useState<'all' | 'unpaid' | 'partial' | 'overdue' | 'paid'>('all');
 
     const filteredSupplierDebts = useMemo(() => {
         const term = searchTerm.toLowerCase();
         return suppliers.filter(s => {
             const debt = supplierDebts[s.id];
-            if (!debt || debt.balance <= 0.01) return false;
-            
+            if (!debt || debt.count === 0) return false;
+            if (creditFilter !== 'paid' && creditFilter !== 'all' && debt.balance <= 0.01) return false;
+            if (creditFilter === 'all' && debt.balance <= 0.01 && debt.invoiceCount === 0) return false;
+
             const matchesSearch = (
                 (s.name?.toLowerCase() || '').includes(term) ||
                 (s.company?.toLowerCase() || '').includes(term) ||
@@ -238,11 +277,82 @@ const Suppliers: React.FC<SuppliersProps> = ({
             if (!matchesSearch) return false;
 
             if (creditFilter === 'all') return true;
+            if (creditFilter === 'overdue') return debt.hasOverdue;
             if (creditFilter === 'unpaid') return debt.hasUnpaid;
             if (creditFilter === 'partial') return debt.hasPartial;
+            if (creditFilter === 'paid') return debt.balance <= 0.01;
             return true;
         });
     }, [suppliers, supplierDebts, creditFilter, searchTerm]);
+
+    const filteredCreditDocuments = useMemo(() => {
+        const term = searchTerm.toLowerCase().trim();
+        return activePurchaseDocs.filter(doc => {
+            const info = getPurchaseStatusInfo(doc, language);
+            if (invoiceStatusFilter !== 'all' && info.state !== invoiceStatusFilter) return false;
+            if (!term) return true;
+            const ref = (doc.reference || doc.lineItems?.[0]?.reference || '').toLowerCase();
+            const method = (doc.paymentMethod || doc.lineItems?.[0]?.paymentMethod || '').toLowerCase();
+            return (
+                (doc.documentId || doc.id).toLowerCase().includes(term) ||
+                (doc.supplierName || '').toLowerCase().includes(term) ||
+                ref.includes(term) ||
+                method.includes(term)
+            );
+        });
+    }, [activePurchaseDocs, invoiceStatusFilter, searchTerm, language]);
+
+    const openPaymentModalForOrder = (order: PurchaseOrder) => {
+        const remaining = Math.max(0, Number(((order.totalAmount || 0) - (order.amountPaid || 0)).toFixed(2)));
+        const validMethods = ['Virement', 'Chèque', 'Effet', 'Espèces', 'Carte Bancaire'];
+        const rawMethod = order.paymentMethod || order.lineItems?.[0]?.paymentMethod || 'Virement';
+        const defaultMethod = (validMethods.includes(rawMethod) ? rawMethod : 'Virement') as SupplierPaymentLineInput['method'];
+        setPaymentModalOrder(order);
+        setPaymentLines([{
+            id: `spay-${Date.now()}`,
+            amount: remaining,
+            method: defaultMethod,
+            reference: '',
+            bankName: '',
+            date: new Date().toISOString().split('T')[0]
+        }]);
+    };
+
+    const handleConfirmSupplierPayment = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!paymentModalOrder) return;
+        const validLines = paymentLines.filter(l => Number(l.amount) > 0);
+        if (validLines.length === 0) return;
+
+        setIsSavingPayment(true);
+        try {
+            if (onRecordPurchasePayment) {
+                await onRecordPurchasePayment(paymentModalOrder, validLines);
+            } else {
+                const totalAdded = validLines.reduce((sum, l) => sum + Number(l.amount), 0);
+                const newPaid = (paymentModalOrder.amountPaid || 0) + totalAdded;
+                onUpdatePurchaseOrder({
+                    ...paymentModalOrder,
+                    amountPaid: newPaid,
+                    status: newPaid >= paymentModalOrder.totalAmount - 0.01 ? PurchaseOrderStatus.Paid : paymentModalOrder.status
+                });
+                const supplier = suppliers.find(s => s.id === paymentModalOrder.supplierId);
+                const supplierName = supplier ? (supplier.company || supplier.name) : 'Fournisseur';
+                const docLabel = isPurchaseInvoice(paymentModalOrder) ? "Facture d'Achat" : 'BC';
+                onAddExpense({
+                    date: validLines[0].date || new Date().toISOString().split('T')[0],
+                    description: `Paiement ${docLabel} #${paymentModalOrder.documentId || paymentModalOrder.id} - ${supplierName}`,
+                    amount: totalAdded,
+                    category: 'Achats',
+                    purchaseOrderId: paymentModalOrder.id
+                });
+            }
+            setPaymentModalOrder(null);
+            setPaymentLines([]);
+        } finally {
+            setIsSavingPayment(false);
+        }
+    };
 
     return (
         <div className="space-y-6">
@@ -683,83 +793,387 @@ const Suppliers: React.FC<SuppliersProps> = ({
             ) : (
                 <div className="space-y-6">
                     {!selectedSupplierForCredit ? (
-                        <div className="space-y-4">
-                            {/* Credit Filters */}
-                            <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-none">
-                                <button 
-                                    onClick={() => setCreditFilter('all')}
-                                    className={`px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-all ${creditFilter === 'all' ? 'bg-slate-900 text-white border-slate-900 shadow-md' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}
-                                >
-                                    {language === 'fr' ? 'Tous les crédits' : 'All Credits'}
-                                </button>
-                                <button 
-                                    onClick={() => setCreditFilter('unpaid')}
-                                    className={`px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-all ${creditFilter === 'unpaid' ? 'bg-red-600 text-white border-red-600 shadow-md' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}
-                                >
-                                    {language === 'fr' ? 'Non payés' : 'Not Paid'}
-                                </button>
-                                <button 
-                                    onClick={() => setCreditFilter('partial')}
-                                    className={`px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-all ${creditFilter === 'partial' ? 'bg-amber-600 text-white border-amber-600 shadow-md' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}
-                                >
-                                    {language === 'fr' ? 'Partiels (Avances)' : 'Partials (Adv.)'}
-                                </button>
-                            </div>
+                        <div className="space-y-5">
+                            {/* View Switcher + Action Bar */}
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div className="flex p-1 bg-slate-100 rounded-xl w-fit">
+                                    <button
+                                        type="button"
+                                        onClick={() => setCreditViewMode('invoices')}
+                                        className={`px-4 py-2 text-xs font-bold rounded-lg transition-all flex items-center gap-2 ${
+                                            creditViewMode === 'invoices'
+                                                ? 'bg-white text-emerald-600 shadow-sm'
+                                                : 'text-slate-500 hover:text-slate-700'
+                                        }`}
+                                    >
+                                        <FileText size={14} />
+                                        {language === 'fr' ? "État des Factures d'Achat" : 'Purchase Invoices Status'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setCreditViewMode('suppliers')}
+                                        className={`px-4 py-2 text-xs font-bold rounded-lg transition-all flex items-center gap-2 ${
+                                            creditViewMode === 'suppliers'
+                                                ? 'bg-white text-emerald-600 shadow-sm'
+                                                : 'text-slate-500 hover:text-slate-700'
+                                        }`}
+                                    >
+                                        <Building2 size={14} />
+                                        {language === 'fr' ? 'Par Fournisseur' : 'By Supplier'}
+                                    </button>
+                                </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                                {filteredSupplierDebts.map(supplier => {
-                                    const debt = supplierDebts[supplier.id];
-                                    const supplierName = supplier.company || supplier.name;
-                                    
-                                    return (
-                                        <button
-                                            key={supplier.id}
-                                            onClick={() => setSelectedSupplierForCredit(supplier.id)}
-                                            className="bg-white rounded-2xl border border-slate-200 p-5 text-left hover:border-emerald-500 transition-all hover:shadow-md group relative overflow-hidden"
-                                        >
-                                            <div className="absolute top-0 right-0 p-3 opacity-0 group-hover:opacity-100 transition-opacity">
-                                                <ArrowUpRight size={20} className="text-emerald-500" />
-                                            </div>
-                                            <div className="flex items-center gap-3 mb-4">
-                                                <div className={`p-2 rounded-lg ${supplier.type === 'Entreprise' ? 'bg-blue-100 text-blue-600' : 'bg-emerald-100 text-emerald-600'}`}>
-                                                    {supplier.type === 'Entreprise' ? <Building2 size={24} /> : <User size={24} />}
-                                                </div>
-                                                <div className="overflow-hidden">
-                                                    <h4 className="font-bold text-slate-900 truncate">{supplierName}</h4>
-                                                    <p className="text-[10px] text-slate-400 font-mono italic">{supplier.supplierCode}</p>
-                                                </div>
-                                            </div>
-                                            <div className="space-y-1">
-                                                <div className="flex justify-between items-center text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-                                                    <span>{language === 'fr' ? 'Solde à régler' : 'Balance'}</span>
-                                                    <span className={`px-2 py-0.5 rounded-full ${debt.status === 'partial' ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'}`}>
-                                                        {debt.status === 'partial' ? (language === 'fr' ? 'Partiel' : 'Partial') : (language === 'fr' ? 'Impayé' : 'Unpaid')}
-                                                    </span>
-                                                </div>
-                                                <p className="text-2xl font-black text-slate-900 leading-none">
-                                                    {debt.balance.toLocaleString(undefined, { minimumFractionDigits: 2 })} <span className="text-sm font-bold text-slate-400 uppercase tracking-tighter ml-1">{companySettings?.defaultCurrencyCode || 'MAD'}</span>
-                                                </p>
-                                            </div>
-                                            <div className="mt-4 pt-4 border-t border-slate-100 flex justify-between items-center text-[10px] font-bold text-slate-500 uppercase tracking-tight">
-                                                <span>{debt.count} {language === 'fr' ? 'Commande(s)' : 'Order(s)'}</span>
-                                                <span className="text-emerald-600 group-hover:translate-x-1 transition-transform">{language === 'fr' ? 'Gérer le crédit' : 'Manage Credit'} →</span>
-                                            </div>
-                                        </button>
-                                    );
-                                })}
-                            </div>
-
-                            {filteredSupplierDebts.length === 0 && (
-                                <div className="text-center py-20 bg-white rounded-3xl border border-slate-100 shadow-sm">
-                                    <div className="w-20 h-20 rounded-full bg-emerald-50 flex items-center justify-center text-emerald-600 mx-auto mb-4">
-                                        <CheckCircle2 size={40} />
+                                <div className="flex items-center gap-2">
+                                    <div className="relative flex-1 sm:w-64">
+                                        <Search className={`h-4 w-4 text-slate-400 absolute top-1/2 -translate-y-1/2 ${isRTL ? 'right-3' : 'left-3'}`} />
+                                        <input
+                                            type="search"
+                                            value={searchTerm}
+                                            onChange={(e) => setSearchTerm(e.target.value)}
+                                            placeholder={language === 'fr' ? 'Rechercher fournisseur, N°...' : 'Search supplier, ref...'}
+                                            className={`w-full rounded-xl border-slate-200 bg-white text-xs h-10 shadow-sm focus:border-emerald-500 focus:ring-emerald-500 ${isRTL ? 'pr-9' : 'pl-9'}`}
+                                        />
                                     </div>
-                                    <h3 className="text-lg font-bold text-slate-800">
-                                        {searchTerm ? (language === 'fr' ? 'Aucun résultat trouvé' : 'No results found') : (language === 'fr' ? 'Aucune dette en cours' : 'No outstanding debts')}
-                                    </h3>
-                                    <p className="text-sm text-slate-500 mt-2 max-w-xs mx-auto">
-                                        {searchTerm ? (language === 'fr' ? 'Essayez avec un autre nom de fournisseur.' : 'Try with another supplier name.') : (language === 'fr' ? 'Toutes vos factures fournisseurs sont réglées. Bon travail !' : 'All your supplier invoices are settled. Good job!')}
-                                    </p>
+                                    <button
+                                        type="button"
+                                        onClick={() => navigate('/purchases/invoices', { state: { openCreate: true } })}
+                                        className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 shadow-sm shrink-0"
+                                    >
+                                        <Plus size={15} />
+                                        <span className="hidden sm:inline">{t('newPurchaseInvoice')}</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            {creditViewMode === 'invoices' ? (
+                                <div className="space-y-4">
+                                    {/* Status Filters (matching regular invoices) */}
+                                    <div className="flex flex-wrap gap-2">
+                                        {([
+                                            { id: 'all', label: language === 'fr' ? 'Toutes' : 'All', activeClass: 'bg-slate-900 text-white border-slate-900' },
+                                            { id: 'pending', label: language === 'fr' ? 'En attente' : 'Pending', activeClass: 'bg-yellow-500 text-white border-yellow-500' },
+                                            { id: 'partial', label: language === 'fr' ? 'Partiellement payées' : 'Partial', activeClass: 'bg-blue-600 text-white border-blue-600' },
+                                            { id: 'overdue', label: language === 'fr' ? 'En retard' : 'Overdue', activeClass: 'bg-red-600 text-white border-red-600' },
+                                            { id: 'paid', label: language === 'fr' ? 'Payées' : 'Paid', activeClass: 'bg-green-600 text-white border-green-600' },
+                                        ] as const).map(f => (
+                                            <button
+                                                key={f.id}
+                                                type="button"
+                                                onClick={() => setInvoiceStatusFilter(f.id)}
+                                                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                                                    invoiceStatusFilter === f.id
+                                                        ? `${f.activeClass} shadow-sm`
+                                                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                                }`}
+                                            >
+                                                {f.label}
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    <div className="rounded-2xl bg-white shadow-sm border border-slate-200 overflow-hidden">
+                                        {/* Desktop Table */}
+                                        <div className="hidden md:block overflow-x-auto">
+                                            <table className="min-w-full divide-y divide-slate-200">
+                                                <thead className="bg-slate-50">
+                                                    <tr>
+                                                        <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Document</th>
+                                                        <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">{t('supplier')}</th>
+                                                        <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">{t('dueDate')}</th>
+                                                        <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">{t('paymentMethod')}</th>
+                                                        <th className="px-5 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500">Montant / Payé</th>
+                                                        <th className="px-5 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500">Reste</th>
+                                                        <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">{t('status')}</th>
+                                                        <th className="px-5 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500">{t('actions')}</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-100 bg-white">
+                                                    {filteredCreditDocuments.length > 0 ? (
+                                                        filteredCreditDocuments.map(doc => {
+                                                            const info = getPurchaseStatusInfo(doc, language);
+                                                            const isInv = isPurchaseInvoice(doc);
+                                                            const method = doc.paymentMethod || doc.lineItems?.[0]?.paymentMethod;
+                                                            const details = doc.paymentDetails || doc.lineItems?.[0]?.paymentDetails || [];
+                                                            const ref = doc.reference || doc.lineItems?.[0]?.reference;
+                                                            const pct = info.total > 0 ? Math.min(100, Math.round((info.paid / info.total) * 100)) : 0;
+
+                                                            return (
+                                                                <tr key={doc.id} className="hover:bg-emerald-50/40 transition-colors">
+                                                                    <td className="px-5 py-3.5 whitespace-nowrap">
+                                                                        <div className="flex items-center gap-2">
+                                                                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${isInv ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                                                                                {isInv ? "Facture d'Achat" : 'BC'}
+                                                                            </span>
+                                                                            <span className="text-sm font-bold text-slate-900 font-mono">{doc.documentId || doc.id}</span>
+                                                                        </div>
+                                                                        <div className="text-[11px] text-slate-400 mt-0.5">
+                                                                            {doc.date ? new Date(doc.date).toLocaleDateString('fr-FR') : ''}
+                                                                            {ref ? ` • Réf: ${ref}` : ''}
+                                                                        </div>
+                                                                    </td>
+                                                                    <td className="px-5 py-3.5 whitespace-nowrap">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => setSelectedSupplierForCredit(doc.supplierId)}
+                                                                            className="text-sm font-semibold text-slate-800 hover:text-emerald-600 transition-colors text-left"
+                                                                        >
+                                                                            {doc.supplierName}
+                                                                        </button>
+                                                                    </td>
+                                                                    <td className="px-5 py-3.5 whitespace-nowrap text-xs">
+                                                                        {info.dueDate ? (
+                                                                            <div className={`flex items-center gap-1 font-semibold ${info.isOverdue ? 'text-red-600' : 'text-slate-600'}`}>
+                                                                                <Calendar size={12} />
+                                                                                {new Date(info.dueDate).toLocaleDateString('fr-FR')}
+                                                                                {info.isOverdue && (
+                                                                                    <span className="text-[10px] bg-red-50 px-1.5 py-0.5 rounded text-red-600 font-bold">
+                                                                                        +{info.overdueDays}j
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
+                                                                        ) : (
+                                                                            <span className="text-slate-400">-</span>
+                                                                        )}
+                                                                    </td>
+                                                                    <td className="px-5 py-3.5 text-xs">
+                                                                        {method ? (
+                                                                            <div className="space-y-0.5">
+                                                                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">
+                                                                                    <CreditCard size={11} /> {method}
+                                                                                </span>
+                                                                                {details.length > 0 && (
+                                                                                    <div className="text-[10px] text-slate-500 max-w-[160px] truncate" title={details.map(d => [d.method, d.number ? `N°${d.number}` : '', d.bankName || ''].filter(Boolean).join(' ')).join(' • ')}>
+                                                                                        {details.length > 1
+                                                                                            ? `${details.length} règlements`
+                                                                                            : [details[0].number ? `N°${details[0].number}` : '', details[0].bankName].filter(Boolean).join(' - ')}
+                                                                                    </div>
+                                                                                )}
+                                                                            </div>
+                                                                        ) : <span className="text-slate-400">-</span>}
+                                                                    </td>
+                                                                    <td className="px-5 py-3.5 whitespace-nowrap text-right">
+                                                                        <div className="text-sm font-bold text-slate-900 font-mono">
+                                                                            {info.total.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} {currencyCode}
+                                                                        </div>
+                                                                        <div className="text-[11px] font-semibold text-emerald-600 font-mono">
+                                                                            Payé: {info.paid.toLocaleString('fr-FR', { minimumFractionDigits: 2 })}
+                                                                        </div>
+                                                                        <div className="w-24 ml-auto h-1.5 bg-slate-100 rounded-full overflow-hidden mt-1">
+                                                                            <div className={`h-full rounded-full ${info.state === 'paid' ? 'bg-green-500' : info.state === 'overdue' ? 'bg-red-500' : 'bg-blue-500'}`} style={{ width: `${pct}%` }} />
+                                                                        </div>
+                                                                    </td>
+                                                                    <td className="px-5 py-3.5 whitespace-nowrap text-right">
+                                                                        <span className={`text-sm font-black font-mono ${info.remaining > 0.01 ? (info.isOverdue ? 'text-red-600' : 'text-amber-600') : 'text-emerald-600'}`}>
+                                                                            {info.remaining.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} {currencyCode}
+                                                                        </span>
+                                                                    </td>
+                                                                    <td className="px-5 py-3.5 whitespace-nowrap">
+                                                                        <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ${info.color}`}>
+                                                                            {info.label}
+                                                                        </span>
+                                                                    </td>
+                                                                    <td className="px-5 py-3.5 whitespace-nowrap text-right">
+                                                                        {info.remaining > 0.01 ? (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => openPaymentModalForOrder(doc)}
+                                                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 shadow-sm transition-all"
+                                                                            >
+                                                                                <CreditCard size={13} />
+                                                                                {language === 'fr' ? 'Régler' : 'Pay'}
+                                                                            </button>
+                                                                        ) : (
+                                                                            <span className="inline-flex items-center gap-1 text-xs font-bold text-green-600">
+                                                                                <CheckCircle2 size={14} /> Soldée
+                                                                            </span>
+                                                                        )}
+                                                                    </td>
+                                                                </tr>
+                                                            );
+                                                        })
+                                                    ) : (
+                                                        <tr>
+                                                            <td colSpan={8} className="text-center py-16 px-4">
+                                                                <FileText className="h-12 w-12 text-slate-200 mx-auto mb-3" />
+                                                                <h3 className="text-base font-bold text-slate-800">
+                                                                    {language === 'fr' ? "Aucune facture d'achat dans cette catégorie" : 'No purchase invoices in this category'}
+                                                                </h3>
+                                                                <p className="text-xs text-slate-500 mt-1">
+                                                                    {language === 'fr' ? "Ajoutez une facture d'achat pour suivre son état de paiement et son échéance ici." : 'Add a purchase invoice to track its payment status and due date here.'}
+                                                                </p>
+                                                            </td>
+                                                        </tr>
+                                                    )}
+                                                </tbody>
+                                            </table>
+                                        </div>
+
+                                        {/* Mobile Cards */}
+                                        <div className="md:hidden divide-y divide-slate-100">
+                                            {filteredCreditDocuments.length > 0 ? (
+                                                filteredCreditDocuments.map(doc => {
+                                                    const info = getPurchaseStatusInfo(doc, language);
+                                                    const isInv = isPurchaseInvoice(doc);
+                                                    const method = doc.paymentMethod || doc.lineItems?.[0]?.paymentMethod;
+                                                    return (
+                                                        <div key={doc.id} className="p-4 space-y-3">
+                                                            <div className="flex items-start justify-between gap-2">
+                                                                <div>
+                                                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                                                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${isInv ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                                                                            {isInv ? "Facture d'Achat" : 'BC'}
+                                                                        </span>
+                                                                        <span className="text-xs font-black font-mono text-slate-900">{doc.documentId || doc.id}</span>
+                                                                    </div>
+                                                                    <p className="text-sm font-bold text-slate-800 mt-1">{doc.supplierName}</p>
+                                                                </div>
+                                                                <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold ${info.color}`}>
+                                                                    {info.label}
+                                                                </span>
+                                                            </div>
+                                                            <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-xl">
+                                                                <div>
+                                                                    <span className="text-[10px] uppercase font-bold text-slate-400 block">{t('dueDate')}</span>
+                                                                    <span className={`font-bold ${info.isOverdue ? 'text-red-600' : 'text-slate-700'}`}>
+                                                                        {info.dueDate ? new Date(info.dueDate).toLocaleDateString('fr-FR') : '-'}
+                                                                    </span>
+                                                                </div>
+                                                                <div className="text-right">
+                                                                    <span className="text-[10px] uppercase font-bold text-slate-400 block">{t('paymentMethod')}</span>
+                                                                    <span className="font-bold text-slate-700">{method || '-'}</span>
+                                                                </div>
+                                                                <div>
+                                                                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Total / Payé</span>
+                                                                    <span className="font-bold font-mono text-slate-900">{info.total.toLocaleString('fr-FR', { minimumFractionDigits: 2 })}</span>
+                                                                    <span className="text-emerald-600 font-mono text-[10px] block">Payé: {info.paid.toLocaleString('fr-FR', { minimumFractionDigits: 2 })}</span>
+                                                                </div>
+                                                                <div className="text-right">
+                                                                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Reste</span>
+                                                                    <span className={`font-black font-mono ${info.remaining > 0.01 ? 'text-red-600' : 'text-emerald-600'}`}>
+                                                                        {info.remaining.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} {currencyCode}
+                                                                    </span>
+                                                                </div>
+                                                            </div>
+                                                            {info.remaining > 0.01 && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => openPaymentModalForOrder(doc)}
+                                                                    className="w-full h-10 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                                                                >
+                                                                    <CreditCard size={14} /> {language === 'fr' ? 'Enregistrer un paiement' : 'Record Payment'}
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })
+                                            ) : (
+                                                <div className="text-center py-12 px-4 text-sm text-slate-500">
+                                                    {language === 'fr' ? "Aucune facture d'achat trouvée" : 'No purchase invoices found'}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+                            ) : (
+                                <div className="space-y-4">
+                                    {/* Supplier Credit Filters */}
+                                    <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-none">
+                                        {([
+                                            { id: 'all', label: language === 'fr' ? 'Tous' : 'All', active: 'bg-slate-900 text-white border-slate-900' },
+                                            { id: 'overdue', label: language === 'fr' ? 'En retard' : 'Overdue', active: 'bg-red-600 text-white border-red-600' },
+                                            { id: 'unpaid', label: language === 'fr' ? 'Non payés' : 'Unpaid', active: 'bg-yellow-500 text-white border-yellow-500' },
+                                            { id: 'partial', label: language === 'fr' ? 'Partiels (Avances)' : 'Partials', active: 'bg-blue-600 text-white border-blue-600' },
+                                            { id: 'paid', label: language === 'fr' ? 'Soldés' : 'Settled', active: 'bg-green-600 text-white border-green-600' },
+                                        ] as const).map(f => (
+                                            <button
+                                                key={f.id}
+                                                type="button"
+                                                onClick={() => setCreditFilter(f.id)}
+                                                className={`px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-all ${creditFilter === f.id ? `${f.active} shadow-md` : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}
+                                            >
+                                                {f.label}
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                        {filteredSupplierDebts.map(supplier => {
+                                            const debt = supplierDebts[supplier.id];
+                                            const supplierName = supplier.company || supplier.name;
+                                            const badgeClass = debt.status === 'paid'
+                                                ? 'bg-green-100 text-green-700'
+                                                : debt.status === 'overdue'
+                                                    ? 'bg-red-100 text-red-700'
+                                                    : debt.status === 'partial'
+                                                        ? 'bg-blue-100 text-blue-700'
+                                                        : 'bg-yellow-100 text-yellow-700';
+                                            const badgeText = debt.status === 'paid'
+                                                ? 'Soldé'
+                                                : debt.status === 'overdue'
+                                                    ? 'En retard'
+                                                    : debt.status === 'partial'
+                                                        ? 'Partiel'
+                                                        : 'En attente';
+
+                                            return (
+                                                <button
+                                                    key={supplier.id}
+                                                    type="button"
+                                                    onClick={() => setSelectedSupplierForCredit(supplier.id)}
+                                                    className="bg-white rounded-2xl border border-slate-200 p-5 text-left hover:border-emerald-500 transition-all hover:shadow-md group relative overflow-hidden"
+                                                >
+                                                    <div className="absolute top-0 right-0 p-3 opacity-0 group-hover:opacity-100 transition-opacity">
+                                                        <ArrowUpRight size={20} className="text-emerald-500" />
+                                                    </div>
+                                                    <div className="flex items-center gap-3 mb-4">
+                                                        <div className={`p-2 rounded-lg ${supplier.type === 'Entreprise' ? 'bg-blue-100 text-blue-600' : 'bg-emerald-100 text-emerald-600'}`}>
+                                                            {supplier.type === 'Entreprise' ? <Building2 size={24} /> : <User size={24} />}
+                                                        </div>
+                                                        <div className="overflow-hidden">
+                                                            <h4 className="font-bold text-slate-900 truncate">{supplierName}</h4>
+                                                            <p className="text-[10px] text-slate-400 font-mono italic">{supplier.supplierCode}</p>
+                                                        </div>
+                                                    </div>
+                                                    <div className="space-y-1">
+                                                        <div className="flex justify-between items-center text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                                                            <span>{language === 'fr' ? 'Solde à régler' : 'Balance'}</span>
+                                                            <span className={`px-2 py-0.5 rounded-full ${badgeClass}`}>
+                                                                {badgeText}
+                                                            </span>
+                                                        </div>
+                                                        <p className="text-2xl font-black text-slate-900 leading-none font-mono">
+                                                            {debt.balance.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} <span className="text-sm font-bold text-slate-400 uppercase tracking-tighter ml-1">{currencyCode}</span>
+                                                        </p>
+                                                        <p className="text-[11px] text-emerald-600 font-semibold font-mono">
+                                                            Payé: {debt.paid.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} / {debt.total.toLocaleString('fr-FR', { minimumFractionDigits: 2 })}
+                                                        </p>
+                                                    </div>
+                                                    <div className="mt-4 pt-4 border-t border-slate-100 flex justify-between items-center text-[10px] font-bold text-slate-500 uppercase tracking-tight">
+                                                        <span>
+                                                            {debt.invoiceCount > 0 ? `${debt.invoiceCount} Facture(s)` : ''}
+                                                            {debt.invoiceCount > 0 && (debt.count - debt.invoiceCount) > 0 ? ' • ' : ''}
+                                                            {(debt.count - debt.invoiceCount) > 0 ? `${debt.count - debt.invoiceCount} BC` : ''}
+                                                        </span>
+                                                        <span className="text-emerald-600 group-hover:translate-x-1 transition-transform">{language === 'fr' ? 'Voir les factures' : 'View Invoices'} →</span>
+                                                    </div>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+
+                                    {filteredSupplierDebts.length === 0 && (
+                                        <div className="text-center py-20 bg-white rounded-3xl border border-slate-100 shadow-sm">
+                                            <div className="w-20 h-20 rounded-full bg-emerald-50 flex items-center justify-center text-emerald-600 mx-auto mb-4">
+                                                <CheckCircle2 size={40} />
+                                            </div>
+                                            <h3 className="text-lg font-bold text-slate-800">
+                                                {searchTerm ? (language === 'fr' ? 'Aucun résultat trouvé' : 'No results found') : (language === 'fr' ? 'Aucune dette en cours' : 'No outstanding debts')}
+                                            </h3>
+                                            <p className="text-sm text-slate-500 mt-2 max-w-xs mx-auto">
+                                                {searchTerm ? (language === 'fr' ? 'Essayez avec un autre nom de fournisseur.' : 'Try with another supplier name.') : (language === 'fr' ? 'Toutes vos factures fournisseurs sont réglées. Bon travail !' : 'All your supplier invoices are settled. Good job!')}
+                                            </p>
+                                        </div>
+                                    )}
                                 </div>
                             )}
                         </div>
@@ -769,22 +1183,28 @@ const Suppliers: React.FC<SuppliersProps> = ({
                             {(() => {
                                 const supplier = suppliers.find(s => s.id === selectedSupplierForCredit);
                                 if (!supplier) return null;
-                                
-                                const debt = supplierDebts[supplier.id] || { total: 0, paid: 0, balance: 0, overdue: 0, count: 0, status: 'paid', hasUnpaid: false, hasPartial: false };
+
+                                const debt = supplierDebts[supplier.id] || { total: 0, paid: 0, balance: 0, overdue: 0, count: 0, invoiceCount: 0, status: 'paid', hasUnpaid: false, hasPartial: false, hasOverdue: false };
                                 const supplierName = supplier.company || supplier.name;
+                                const supplierDocs = activePurchaseDocs.filter(po => po.supplierId === supplier.id);
+                                const filteredSupplierDocs = supplierDocs.filter(doc => {
+                                    if (supplierDocFilter === 'all') return true;
+                                    return getPurchaseStatusInfo(doc, language).state === supplierDocFilter;
+                                });
 
                                 return (
                                     <div className="space-y-6">
                                         {/* Back Button & Header */}
                                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                                            <button 
-                                                onClick={() => setSelectedSupplierForCredit(null)}
+                                            <button
+                                                type="button"
+                                                onClick={() => { setSelectedSupplierForCredit(null); setSupplierDocFilter('all'); }}
                                                 className="flex items-center gap-2 text-slate-500 hover:text-slate-900 font-bold text-sm transition-colors group"
                                             >
                                                 <ChevronLeft size={20} className="group-hover:-translate-x-1 transition-transform" />
                                                 {language === 'fr' ? 'Retour vers la liste' : 'Back to list'}
                                             </button>
-                                            
+
                                             <div className="flex items-center gap-4">
                                                 <div className={`p-2 rounded-xl ${supplier.type === 'Entreprise' ? 'bg-blue-100 text-blue-600' : 'bg-emerald-100 text-emerald-600'}`}>
                                                     {supplier.type === 'Entreprise' ? <Building2 size={24} /> : <User size={24} />}
@@ -797,75 +1217,147 @@ const Suppliers: React.FC<SuppliersProps> = ({
                                         </div>
 
                                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                                            {/* Order List Column */}
+                                            {/* Supplier Invoices & Orders List Column */}
                                             <div className="lg:col-span-2 space-y-4">
                                                 <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
-                                                    <div className="p-5 border-b border-slate-100 flex items-center justify-between">
-                                                        <h4 className="font-bold text-slate-900 flex items-center gap-2">
-                                                            <Clock size={18} className="text-emerald-500" />
-                                                            {language === 'fr' ? 'Factures en attente de règlement' : 'Pending Invoices'}
-                                                        </h4>
-                                                        <span className="px-3 py-1 bg-slate-100 text-slate-600 rounded-full text-[10px] font-bold uppercase tracking-wider">
-                                                                {purchaseOrders.filter(po => po.supplierId === supplier.id && (po.totalAmount - po.amountPaid) > 0.01).length} {language === 'fr' ? 'Doc' : 'Doc'}
-                                                        </span>
+                                                    <div className="p-5 border-b border-slate-100 space-y-3">
+                                                        <div className="flex items-center justify-between">
+                                                            <h4 className="font-bold text-slate-900 flex items-center gap-2">
+                                                                <FileText size={18} className="text-emerald-600" />
+                                                                {language === 'fr' ? "État des Factures d'Achat & Commandes" : 'Purchase Invoices & Orders Status'}
+                                                            </h4>
+                                                            <span className="px-3 py-1 bg-slate-100 text-slate-600 rounded-full text-[10px] font-bold uppercase tracking-wider">
+                                                                {filteredSupplierDocs.length} Doc(s)
+                                                            </span>
+                                                        </div>
+                                                        <div className="flex flex-wrap gap-1.5">
+                                                            {([
+                                                                { id: 'all', label: 'Toutes' },
+                                                                { id: 'pending', label: 'En attente' },
+                                                                { id: 'partial', label: 'Partielles' },
+                                                                { id: 'overdue', label: 'En retard' },
+                                                                { id: 'paid', label: 'Payées' },
+                                                            ] as const).map(f => (
+                                                                <button
+                                                                    key={f.id}
+                                                                    type="button"
+                                                                    onClick={() => setSupplierDocFilter(f.id)}
+                                                                    className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition-all ${
+                                                                        supplierDocFilter === f.id
+                                                                            ? 'bg-emerald-600 text-white border-emerald-600'
+                                                                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                                                    }`}
+                                                                >
+                                                                    {f.label}
+                                                                </button>
+                                                            ))}
+                                                        </div>
                                                     </div>
-                                                    <div className="divide-y divide-slate-100 max-h-[500px] overflow-y-auto">
-                                                        {purchaseOrders.filter(po => po.supplierId === supplier.id && (po.totalAmount - po.amountPaid) > 0.01).map(order => {
-                                                            const poBalance = order.totalAmount - (order.amountPaid || 0);
-                                                            const isOverdue = order.dueDate && new Date(order.dueDate) < new Date();
-                                                            const isPartial = (order.amountPaid || 0) > 0.01;
-                                                            
-                                                            return (
-                                                                <div key={order.id} className="p-4 hover:bg-slate-50/50 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                                                                    <div className="flex items-center gap-3">
-                                                                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${isOverdue ? 'bg-red-100 text-red-600' : 'bg-emerald-100 text-emerald-600'}`}>
-                                                                            <Landmark size={20} />
-                                                                        </div>
-                                                                        <div>
-                                                                            <div className="flex items-center gap-2">
-                                                                                <p className="text-sm font-bold text-slate-900">BC #{order.documentId || 'N/A'}</p>
-                                                                                {isPartial && (
-                                                                                    <span className="bg-amber-100 text-amber-700 text-[9px] font-black uppercase px-2 py-0.5 rounded-full border border-amber-200">
-                                                                                        {language === 'fr' ? 'Payé Partiellement' : 'Partially Paid'}
-                                                                                    </span>
-                                                                                )}
+
+                                                    <div className="divide-y divide-slate-100 max-h-[560px] overflow-y-auto">
+                                                        {filteredSupplierDocs.length > 0 ? (
+                                                            filteredSupplierDocs.map(order => {
+                                                                const info = getPurchaseStatusInfo(order, language);
+                                                                const isInv = isPurchaseInvoice(order);
+                                                                const method = order.paymentMethod || order.lineItems?.[0]?.paymentMethod;
+                                                                const details = order.paymentDetails || order.lineItems?.[0]?.paymentDetails || [];
+                                                                const ref = order.reference || order.lineItems?.[0]?.reference;
+                                                                const pct = info.total > 0 ? Math.min(100, Math.round((info.paid / info.total) * 100)) : 0;
+
+                                                                return (
+                                                                    <div key={order.id} className="p-4 hover:bg-slate-50/70 transition-colors space-y-3">
+                                                                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                                            <div className="flex items-start gap-3">
+                                                                                <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${info.state === 'paid' ? 'bg-green-100 text-green-600' : info.isOverdue ? 'bg-red-100 text-red-600' : 'bg-emerald-100 text-emerald-600'}`}>
+                                                                                    {isInv ? <FileText size={20} /> : <Landmark size={20} />}
+                                                                                </div>
+                                                                                <div>
+                                                                                    <div className="flex items-center gap-2 flex-wrap">
+                                                                                        <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase ${isInv ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                                                                                            {isInv ? "Facture d'Achat" : 'BC'}
+                                                                                        </span>
+                                                                                        <p className="text-sm font-bold text-slate-900 font-mono">#{order.documentId || 'N/A'}</p>
+                                                                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${info.color}`}>
+                                                                                            {info.label}
+                                                                                        </span>
+                                                                                    </div>
+                                                                                    {ref && (
+                                                                                        <p className="text-[11px] text-slate-500 font-mono mt-0.5">Réf. fournisseur: {ref}</p>
+                                                                                    )}
+                                                                                    <div className="flex flex-wrap items-center gap-3 mt-1.5 text-[11px]">
+                                                                                        {order.date && (
+                                                                                            <span className="text-slate-500 font-medium">
+                                                                                                Date: {new Date(order.date).toLocaleDateString('fr-FR')}
+                                                                                            </span>
+                                                                                        )}
+                                                                                        {info.dueDate && (
+                                                                                            <span className={`font-bold flex items-center gap-1 ${info.isOverdue ? 'text-red-600' : 'text-slate-600'}`}>
+                                                                                                <Calendar size={11} />
+                                                                                                Échéance: {new Date(info.dueDate).toLocaleDateString('fr-FR')}
+                                                                                                {info.isOverdue && ` (+${info.overdueDays}j)`}
+                                                                                            </span>
+                                                                                        )}
+                                                                                        {method && (
+                                                                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                                                                                                <CreditCard size={10} /> {method}
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </div>
+                                                                                    {details.length > 0 && (
+                                                                                        <div className="mt-2 flex flex-wrap gap-1.5">
+                                                                                            {details.map((d, i) => (
+                                                                                                <span key={d.id || i} className="text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-100 px-2 py-0.5 rounded-md font-medium">
+                                                                                                    {d.method}
+                                                                                                    {d.number ? ` N°${d.number}` : ''}
+                                                                                                    {d.bankName ? ` (${d.bankName})` : ''}
+                                                                                                    {d.amount ? ` • ${Number(d.amount).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} ${currencyCode}` : ''}
+                                                                                                    {d.dueDate ? ` • ${new Date(d.dueDate).toLocaleDateString('fr-FR')}` : ''}
+                                                                                                </span>
+                                                                                            ))}
+                                                                                        </div>
+                                                                                    )}
+                                                                                </div>
                                                                             </div>
-                                                                            <div className="flex items-center gap-3 mt-1">
-                                                                                <p className="text-[10px] text-slate-500 font-medium">
-                                                                                    {order.date ? `${language === 'fr' ? 'Date' : 'Date'}: ${new Date(order.date).toLocaleDateString()}` : ''}
-                                                                                </p>
-                                                                                {order.dueDate && (
-                                                                                    <p className={`text-[10px] font-bold ${isOverdue ? 'text-red-500' : 'text-slate-500'}`}>
-                                                                                        {language === 'fr' ? 'À régler le' : 'Due'}: {new Date(order.dueDate).toLocaleDateString()}
+
+                                                                            <div className="flex items-center gap-4 justify-between sm:justify-end shrink-0">
+                                                                                <div className="text-right">
+                                                                                    <p className="text-[10px] font-bold text-slate-400 uppercase">
+                                                                                        Total: <span className="text-slate-700 font-mono">{info.total.toLocaleString('fr-FR', { minimumFractionDigits: 2 })}</span>
                                                                                     </p>
+                                                                                    <p className="text-[10px] font-bold text-emerald-600 font-mono">
+                                                                                        Payé: {info.paid.toLocaleString('fr-FR', { minimumFractionDigits: 2 })}
+                                                                                    </p>
+                                                                                    <p className={`text-base font-black font-mono ${info.remaining > 0.01 ? (info.isOverdue ? 'text-red-600' : 'text-slate-900') : 'text-green-600'}`}>
+                                                                                        {info.remaining > 0.01 ? `Reste: ${info.remaining.toLocaleString('fr-FR', { minimumFractionDigits: 2 })}` : 'Soldée'} <span className="text-[10px]">{info.remaining > 0.01 ? currencyCode : ''}</span>
+                                                                                    </p>
+                                                                                </div>
+                                                                                {info.remaining > 0.01 && (
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onClick={(e) => {
+                                                                                            e.preventDefault();
+                                                                                            e.stopPropagation();
+                                                                                            openPaymentModalForOrder(order);
+                                                                                        }}
+                                                                                        className="h-10 px-4 bg-emerald-600 text-white rounded-xl font-bold text-xs hover:bg-emerald-700 transition-all shadow-sm flex items-center gap-1.5 shrink-0"
+                                                                                    >
+                                                                                        <CheckCircle2 size={15} />
+                                                                                        {language === 'fr' ? 'Régler' : 'Settle'}
+                                                                                    </button>
                                                                                 )}
                                                                             </div>
                                                                         </div>
-                                                                    </div>
-                                                                    <div className="flex items-center gap-6 justify-between sm:justify-end">
-                                                                        <div className="text-right">
-                                                                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-tighter">{language === 'fr' ? 'Rete à payer' : 'To Pay'}</p>
-                                                                            <p className={`text-lg font-black ${isOverdue ? 'text-red-600' : 'text-slate-900'}`}>
-                                                                                {poBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })} <span className="text-[10px]">{companySettings?.defaultCurrencyCode || 'MAD'}</span>
-                                                                            </p>
+                                                                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                                                                            <div className={`h-full rounded-full transition-all ${info.state === 'paid' ? 'bg-green-500' : info.state === 'overdue' ? 'bg-red-500' : 'bg-blue-500'}`} style={{ width: `${pct}%` }} />
                                                                         </div>
-                                                                        <button 
-                                                                            type="button"
-                                                                            onClick={(e) => {
-                                                                                e.preventDefault();
-                                                                                e.stopPropagation();
-                                                                                setPaymentModalOrder(order);
-                                                                                setPaymentAmount(poBalance.toString());
-                                                                            }}
-                                                                            className="h-10 px-4 bg-emerald-600 text-white rounded-xl font-bold text-[13px] hover:bg-emerald-700 transition-all shadow-sm flex items-center gap-2 shrink-0"
-                                                                        >
-                                                                            <CheckCircle2 size={16} />
-                                                                            {language === 'fr' ? 'Régler ce montant' : 'Settle Amount'}
-                                                                        </button>
                                                                     </div>
-                                                                </div>
-                                                            );
-                                                        })}
+                                                                );
+                                                            })
+                                                        ) : (
+                                                            <div className="text-center py-12 text-sm text-slate-500">
+                                                                {language === 'fr' ? 'Aucun document dans ce filtre.' : 'No documents matching this filter.'}
+                                                            </div>
+                                                        )}
                                                     </div>
                                                 </div>
                                             </div>
@@ -875,25 +1367,28 @@ const Suppliers: React.FC<SuppliersProps> = ({
                                                 <div className="bg-emerald-900 text-white rounded-3xl p-6 shadow-xl relative overflow-hidden text-left">
                                                     <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full -mr-16 -mt-16 blur-2xl"></div>
                                                     <p className="text-xs font-bold text-emerald-300 uppercase tracking-widest relative z-10">{language === 'fr' ? 'Dette Totale' : 'Total Balance'}</p>
-                                                    <h3 className="text-4xl font-black mt-2 relative z-10 leading-none">
-                                                        {debt.balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                                                        <span className="text-lg font-bold text-emerald-400 ml-1">{companySettings?.defaultCurrencyCode || 'MAD'}</span>
+                                                    <h3 className="text-4xl font-black mt-2 relative z-10 leading-none font-mono">
+                                                        {debt.balance.toLocaleString('fr-FR', { minimumFractionDigits: 2 })}
+                                                        <span className="text-lg font-bold text-emerald-400 ml-1">{currencyCode}</span>
                                                     </h3>
-                                                    
+
                                                     <div className="mt-8 space-y-3 relative z-10">
                                                         <div className="flex justify-between items-center text-[11px] font-bold uppercase tracking-tight">
-                                                            <span className="text-emerald-300">{language === 'fr' ? 'Total Commandé' : 'Total Ordered'}</span>
-                                                            <span className="text-white bg-white/10 px-2 py-0.5 rounded-lg">{debt.total.toLocaleString(undefined, { minimumFractionDigits: 2 })} {companySettings?.defaultCurrencyCode || 'MAD'}</span>
+                                                            <span className="text-emerald-300">{language === 'fr' ? 'Total Facturé / Commandé' : 'Total Billed'}</span>
+                                                            <span className="text-white bg-white/10 px-2 py-0.5 rounded-lg font-mono">{debt.total.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} {currencyCode}</span>
                                                         </div>
                                                         <div className="flex justify-between items-center text-[11px] font-bold uppercase tracking-tight">
-                                                            <span className="text-emerald-300">{language === 'fr' ? 'Reste à Régler' : 'To Settle'}</span>
-                                                            <span className={`${debt.balance > 0.01 ? 'text-red-400' : 'text-emerald-400'} bg-white/10 px-2 py-0.5 rounded-lg`}>
-                                                                {debt.balance > 0.01 ? '-' : ''}{debt.balance.toLocaleString(undefined, { minimumFractionDigits: 2 })} {companySettings?.defaultCurrencyCode || 'MAD'}
-                                                            </span>
+                                                            <span className="text-emerald-300">{language === 'fr' ? 'Total Réglé' : 'Total Paid'}</span>
+                                                            <span className="text-emerald-300 bg-white/10 px-2 py-0.5 rounded-lg font-mono">{debt.paid.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} {currencyCode}</span>
                                                         </div>
+                                                        {debt.overdue > 0.01 && (
+                                                            <div className="flex justify-between items-center text-[11px] font-bold uppercase tracking-tight">
+                                                                <span className="text-red-300">{language === 'fr' ? 'En Retard' : 'Overdue'}</span>
+                                                                <span className="text-red-300 bg-red-500/20 px-2 py-0.5 rounded-lg font-mono">{debt.overdue.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} {currencyCode}</span>
+                                                            </div>
+                                                        )}
                                                     </div>
                                                 </div>
-
                                             </div>
                                         </div>
                                     </div>
@@ -903,84 +1398,178 @@ const Suppliers: React.FC<SuppliersProps> = ({
                     )}
                 </div>
             )}
-            {/* Payment Modal */}
+            {/* Multi-line Payment Modal */}
             {paymentModalOrder && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
-                    <div className="bg-white rounded-3xl w-full max-w-md overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
-                        <div className="p-6 border-b border-slate-100 flex items-center justify-between">
-                            <h3 className="text-lg font-black text-slate-900">
-                                {language === 'fr' ? 'Régler le paiement' : 'Settle Payment'}
-                            </h3>
-                            <button 
-                                onClick={() => setPaymentModalOrder(null)}
-                                className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-xl transition-all"
-                            >
-                                <Plus className="rotate-45" size={20} />
-                            </button>
-                        </div>
-                        <div className="p-6 space-y-6">
+                    <div className="bg-white rounded-3xl w-full max-w-2xl overflow-hidden shadow-2xl max-h-[90vh] flex flex-col animate-in zoom-in-95 duration-200">
+                        <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
                             <div>
-                                <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-1">{language === 'fr' ? 'Référence' : 'Reference'}</p>
-                                <p className="text-sm font-black text-slate-900">BC #{paymentModalOrder.documentId || paymentModalOrder.id}</p>
-                            </div>
-                            <div>
-                                <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3">{language === 'fr' ? 'Montant du règlement' : 'Payment Amount'}</p>
-                                <div className="relative">
-                                    <input 
-                                        autoFocus
-                                        type="number"
-                                        value={paymentAmount}
-                                        onChange={(e) => setPaymentAmount(e.target.value)}
-                                        className={`w-full h-14 bg-slate-50 border border-slate-200 rounded-2xl text-2xl font-black focus:border-emerald-500 focus:ring-0 transition-all font-mono ${isRTL ? 'text-left pl-14 pr-4' : 'text-right pr-14 pl-4'}`}
-                                    />
-                                    <div className={`absolute inset-y-0 flex items-center pointer-events-none ${isRTL ? 'left-5' : 'right-5'}`}>
-                                        <span className="text-sm font-bold text-slate-400 uppercase">{companySettings?.defaultCurrencyCode || 'MAD'}</span>
-                                    </div>
-                                </div>
-                                <p className="mt-2 text-[10px] font-medium text-slate-500">
-                                    {language === 'fr' ? 'Le montant sera ajouté au total déjà réglé pour ce bon de commande.' : 'The amount will be added to the total already settled for this purchase order.'}
+                                <h3 className="text-lg font-black text-slate-900">
+                                    {language === 'fr' ? 'Enregistrer un paiement fournisseur' : 'Record Supplier Payment'}
+                                </h3>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                    {isPurchaseInvoice(paymentModalOrder) ? "Facture d'Achat" : 'BC'} #{paymentModalOrder.documentId || paymentModalOrder.id} • {paymentModalOrder.supplierName}
                                 </p>
                             </div>
+                            <button
+                                type="button"
+                                onClick={() => setPaymentModalOrder(null)}
+                                className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-200 rounded-full transition-all"
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleConfirmSupplierPayment} className="p-5 overflow-y-auto space-y-4">
+                            <div className="grid grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-100 text-center">
+                                <div>
+                                    <p className="text-[10px] font-bold uppercase text-slate-400">Total</p>
+                                    <p className="text-sm font-black text-slate-900 font-mono">
+                                        {(paymentModalOrder.totalAmount || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2 })}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-[10px] font-bold uppercase text-slate-400">Déjà payé</p>
+                                    <p className="text-sm font-black text-emerald-600 font-mono">
+                                        {(paymentModalOrder.amountPaid || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2 })}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-[10px] font-bold uppercase text-slate-400">Reste à payer</p>
+                                    <p className="text-sm font-black text-red-600 font-mono">
+                                        {Math.max(0, (paymentModalOrder.totalAmount || 0) - (paymentModalOrder.amountPaid || 0)).toLocaleString('fr-FR', { minimumFractionDigits: 2 })}
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div className="space-y-3">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                                        {language === 'fr' ? 'Mode(s) de règlement' : 'Payment Method(s)'}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => setPaymentLines(prev => [...prev, {
+                                            id: `spay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                            amount: 0,
+                                            method: 'Chèque',
+                                            reference: '',
+                                            bankName: '',
+                                            date: new Date().toISOString().split('T')[0]
+                                        }])}
+                                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold hover:bg-emerald-100"
+                                    >
+                                        <Plus size={14} /> {language === 'fr' ? 'Ajouter un chèque / mode' : 'Add line'}
+                                    </button>
+                                </div>
+
+                                {paymentLines.map((line, idx) => (
+                                    <div key={line.id} className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-3">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-xs font-bold text-slate-600">Règlement #{idx + 1}</span>
+                                            {paymentLines.length > 1 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setPaymentLines(prev => prev.filter(l => l.id !== line.id))}
+                                                    className="text-red-500 hover:bg-red-50 p-1 rounded-lg"
+                                                >
+                                                    <Trash2 size={14} />
+                                                </button>
+                                            )}
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                            <div>
+                                                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Mode de paiement</label>
+                                                <select
+                                                    value={line.method}
+                                                    onChange={(e) => setPaymentLines(prev => prev.map(l => l.id === line.id ? { ...l, method: e.target.value as SupplierPaymentLineInput['method'] } : l))}
+                                                    className="block w-full rounded-xl border-slate-200 bg-white text-sm h-10"
+                                                >
+                                                    <option value="Virement">Virement</option>
+                                                    <option value="Chèque">Chèque</option>
+                                                    <option value="Effet">Effet</option>
+                                                    <option value="Espèces">Espèces</option>
+                                                    <option value="Carte Bancaire">Carte Bancaire</option>
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Montant ({currencyCode})</label>
+                                                <input
+                                                    type="number"
+                                                    step="0.01"
+                                                    min="0"
+                                                    required
+                                                    value={line.amount}
+                                                    onChange={(e) => setPaymentLines(prev => prev.map(l => l.id === line.id ? { ...l, amount: parseFloat(e.target.value) || 0 } : l))}
+                                                    className="block w-full rounded-xl border-slate-200 bg-white text-sm h-10 font-mono"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Date / Échéance</label>
+                                                <input
+                                                    type="date"
+                                                    value={line.date}
+                                                    onChange={(e) => setPaymentLines(prev => prev.map(l => l.id === line.id ? { ...l, date: e.target.value } : l))}
+                                                    className="block w-full rounded-xl border-slate-200 bg-white text-sm h-10"
+                                                />
+                                            </div>
+                                        </div>
+                                        {(line.method === 'Chèque' || line.method === 'Effet' || line.method === 'Virement') && (
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                <div>
+                                                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                                        {line.method === 'Effet' ? "N° d'effet" : line.method === 'Chèque' ? 'N° de chèque' : 'Référence'}
+                                                    </label>
+                                                    <input
+                                                        type="text"
+                                                        value={line.reference}
+                                                        onChange={(e) => setPaymentLines(prev => prev.map(l => l.id === line.id ? { ...l, reference: e.target.value } : l))}
+                                                        placeholder="Ex: 1234567"
+                                                        className="block w-full rounded-xl border-slate-200 bg-white text-sm h-10 font-mono"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Banque</label>
+                                                    <input
+                                                        type="text"
+                                                        value={line.bankName}
+                                                        onChange={(e) => setPaymentLines(prev => prev.map(l => l.id === line.id ? { ...l, bankName: e.target.value } : l))}
+                                                        placeholder="Ex: Attijariwafa Bank"
+                                                        className="block w-full rounded-xl border-slate-200 bg-white text-sm h-10"
+                                                    />
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+
+                            <div className="flex items-center justify-between bg-emerald-50 px-4 py-3 rounded-2xl border border-emerald-100">
+                                <span className="text-xs font-bold text-emerald-800 uppercase">Total à enregistrer</span>
+                                <span className="text-base font-black text-emerald-700 font-mono">
+                                    {paymentLines.reduce((sum, l) => sum + (Number(l.amount) || 0), 0).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} {currencyCode}
+                                </span>
+                            </div>
+
                             <div className="flex gap-3 pt-2">
-                                <button 
+                                <button
+                                    type="button"
                                     onClick={() => setPaymentModalOrder(null)}
                                     className="flex-1 h-12 bg-slate-100 text-slate-600 rounded-2xl font-bold text-sm hover:bg-slate-200 transition-all"
                                 >
-                                    {language === 'fr' ? 'Annuler' : 'Cancel'}
+                                    {t('cancel')}
                                 </button>
-                                <button 
-                                    onClick={() => {
-                                        const amount = parseFloat(paymentAmount);
-                                        if (!isNaN(amount) && amount > 0) {
-                                            // Handle PO update
-                                            onUpdatePurchaseOrder({
-                                                ...paymentModalOrder,
-                                                amountPaid: (paymentModalOrder.amountPaid || 0) + amount
-                                            });
-
-                                            // Record as specialized expense for Statistics
-                                            const supplier = suppliers.find(s => s.id === paymentModalOrder.supplierId);
-                                            const supplierName = supplier ? (supplier.company || supplier.name) : 'Fournisseur';
-                                            
-                                            onAddExpense({
-                                                date: new Date().toISOString().split('T')[0],
-                                                description: `${language === 'fr' ? 'Paiement BC' : 'PO Payment'} #${paymentModalOrder.documentId || paymentModalOrder.id} - ${supplierName}`,
-                                                amount: amount,
-                                                category: 'Achats', // This matches our Statistics filtering
-                                                purchaseOrderId: paymentModalOrder.id
-                                            });
-
-                                            setPaymentModalOrder(null);
-                                            setPaymentAmount('');
-                                        }
-                                    }}
-                                    className="flex-2 h-12 bg-emerald-600 text-white rounded-2xl font-black text-sm hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-200 flex items-center justify-center gap-2"
+                                <button
+                                    type="submit"
+                                    disabled={isSavingPayment || paymentLines.reduce((sum, l) => sum + (Number(l.amount) || 0), 0) <= 0}
+                                    className="flex-1 h-12 bg-emerald-600 text-white rounded-2xl font-black text-sm hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-200 flex items-center justify-center gap-2 disabled:opacity-50"
                                 >
+                                    {isSavingPayment && <Loader2 size={16} className="animate-spin" />}
                                     <CheckCircle2 size={18} />
-                                    {language === 'fr' ? 'Valider le paiement' : 'Valider le paiement'}
+                                    {language === 'fr' ? 'Valider le paiement' : 'Confirm Payment'}
                                 </button>
                             </div>
-                        </div>
+                        </form>
                     </div>
                 </div>
             )}

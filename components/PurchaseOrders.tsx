@@ -38,6 +38,7 @@ interface PurchaseOrdersProps {
     onUpdateStatus: (id: string, status: PurchaseOrderStatus) => void;
     onDeleteOrder?: (id: string) => void;
     onConvertToInvoice?: (order: PurchaseOrder) => void;
+    onConvertToPurchaseInvoice?: (order: PurchaseOrder) => void;
     companySettings?: CompanySettings | null;
     generateDocumentId?: (targetYear?: number) => string;
 }
@@ -51,6 +52,7 @@ const PurchaseOrders: React.FC<PurchaseOrdersProps> = ({
     onUpdateStatus,
     onDeleteOrder,
     onConvertToInvoice,
+    onConvertToPurchaseInvoice,
     companySettings,
     generateDocumentId
 }) => {
@@ -371,9 +373,15 @@ const PurchaseOrders: React.FC<PurchaseOrdersProps> = ({
                                                 <span className={`inline-flex items-center w-fit rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${statusColors[order.status]}`}>
                                                     {order.status}
                                                 </span>
-                                                <span className={`inline-flex items-center w-fit rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${getPaymentStatus(order, language).color}`}>
-                                                    {getPaymentStatus(order, language).label}
-                                                </span>
+                                                {order.convertedInvoiceId ? (
+                                                    <span className="inline-flex items-center w-fit rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-indigo-100 text-indigo-700">
+                                                        Facturé ({order.convertedInvoiceId})
+                                                    </span>
+                                                ) : (
+                                                    <span className={`inline-flex items-center w-fit rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${getPaymentStatus(order, language).color}`}>
+                                                        {getPaymentStatus(order, language).label}
+                                                    </span>
+                                                )}
                                             </div>
                                         </td>
                                         <td className="whitespace-nowrap px-6 py-4 text-right text-sm font-medium relative">
@@ -530,6 +538,15 @@ const PurchaseOrders: React.FC<PurchaseOrdersProps> = ({
                         >
                             <Pencil size={16} className={`text-emerald-600 ${isRTL ? 'ml-3' : 'mr-3'}`} /> {t('edit')}
                         </button>
+
+                        {onConvertToPurchaseInvoice && !activeOrder.convertedInvoiceId && (
+                            <button 
+                                onClick={() => { onConvertToPurchaseInvoice(activeOrder); setActiveMenuId(null); }} 
+                                className="flex w-full items-center px-3 py-2.5 text-[13px] font-medium text-slate-700 rounded-xl hover:bg-slate-50 hover:text-emerald-600 transition-colors group"
+                            >
+                                <FileText size={16} className={`text-emerald-600 ${isRTL ? 'ml-3' : 'mr-3'}`} /> {t('convertToPurchaseInvoice')}
+                            </button>
+                        )}
 
                         {onConvertToInvoice && (
                             <button 
